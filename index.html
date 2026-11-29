@@ -27,14 +27,14 @@
 <button type="submit">Save settings</button></form></section>
 </main>
 <script>
-const $=id=>document.getElementById(id);let initialized=false,chatSignature="",discoverySignature="",notesSignature="",seenRestore=0,avatarSignature="";
+const $=id=>document.getElementById(id);let initialized=false,chatSignature="",discoverySignature="",notesSignature="",seenRestore=0,avatarSignature="",streaming=false;
 function el(tag,text,cls){const x=document.createElement(tag);x.textContent=text;if(cls)x.className=cls;return x}
 function notice(t){$("notice").textContent=t}
 async function api(path,body){let res=await fetch("/api/"+path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});let data=await res.json();if(!res.ok)throw Error(data.detail||"Request failed");return data}
 function formData(){let o={};for(let e of $("settings").elements){if(!e.name)continue;o[e.name]=e.type==="checkbox"?e.checked:e.value}return o}
 async function save(){await api("settings",formData());notice("Settings saved locally.")}
 async function refresh(){try{let s=await api("state");let avatar=s.character?.avatar||"";if(avatar!==avatarSignature){avatarSignature=avatar;if(avatar){$("portrait").src="/api/character/avatar?v="+encodeURIComponent(avatar);$("portrait").hidden=false;$("orb").hidden=true}else{$("portrait").removeAttribute("src");$("portrait").hidden=true;$("orb").hidden=false}}$("status").textContent=s.status.activity;$("activity").textContent=s.status.activity;$("orb").classList.toggle("busy",s.status.activity!=="idle");$("stats").textContent=(s.memory?.cloud_count??0)+" cloud-saved · "+(s.memory?.pending_count??0)+" pending upload · "+s.count+" cached · "+s.index_count+" locally indexed";$("syncState").textContent="Private sync: "+s.status.sync_status+(s.status.last_sync?" · "+new Date(s.status.last_sync*1000).toLocaleString():"")+(s.status.sync_error?" · "+s.status.sync_error:"");if(s.status.last_error)notice(s.status.last_error);if(s.status.sync_status==="restored"&&s.status.last_sync!==seenRestore){seenRestore=s.status.last_sync;initialized=false;notice("Memory restored. Settings refreshed from the recovered profile.")}if(!initialized){for(let [k,v] of Object.entries(s.settings)){let e=$("settings").elements.namedItem(k);if(e){if(e.type==="checkbox")e.checked=v;else e.value=v}}initialized=true}
-let sig=JSON.stringify(s.chat);if(sig!==chatSignature){chatSignature=sig;$("chat").replaceChildren(...s.chat.map(m=>el("div",(m.kind==="user"?"You: ":"EVA: ")+m.body,"msg "+m.kind)));$("chat").scrollTop=$("chat").scrollHeight}
+let sig=JSON.stringify(s.chat);if(!streaming&&sig!==chatSignature){chatSignature=sig;$("chat").replaceChildren(...s.chat.map(m=>el("div",(m.kind==="user"?"You: ":"EVA: ")+m.body,"msg "+m.kind)));$("chat").scrollTop=$("chat").scrollHeight}
 sig=JSON.stringify(s.discoveries);if(sig!==discoverySignature){discoverySignature=sig;$("discoveries").replaceChildren();for(let d of s.discoveries){let div=el("div","","item");div.append(el("h3",d.title),el("small",d.topic+" · predicted relevance "+d.score+"%"+(d.notify?" · EVA wants to share":"")+(d.published?" · published":"")));div.append(el("p",d.message));let a=el("a","Read public source");if(/^https:\/\/arxiv\.org\/abs\/[A-Za-z0-9./-]+$/.test(d.url)||/^https:\/\/news\.ycombinator\.com\/item\?id=[0-9]{1,15}$/.test(d.url)){a.href=d.url;a.target="_blank";a.rel="noopener noreferrer";div.append(a)}for(let [v,label] of [[1,"Interested"],[-1,"Not interested"]]){let b=el("button",label+(d.feedback===v?" ✓":""));b.onclick=async()=>{try{await api("feedback",{id:d.id,value:v});await refresh()}catch(e){notice(e.message)}};div.append(b)}$("discoveries").append(div)}}
 sig=JSON.stringify([s.notes,s.preferences]);if(sig!==notesSignature){notesSignature=sig;$("preferences").replaceChildren(...s.preferences.map(p=>el("div",p.topic+": "+p.score,"muted")));$("notes").replaceChildren(...s.notes.map(m=>el("div",m.kind+": "+m.body,"item")))}
 }catch(e){notice("Connection: "+e.message)}}
@@ -47,6 +47,49 @@ $("privateRestore").onclick=()=>{if(window.confirm("Recover the remote index and
 $("characterImport").onclick=async()=>{let f=$("characterFile").files[0];if(!f){notice("Choose your private character JSON pack first.");return}if(f.size>3000000){notice("Character pack is too large.");return}if(!window.confirm("Replace the current portrait and personality with this private character? Chat history will be retained."))return;$("characterImport").disabled=true;try{let pack=JSON.parse(await f.text());notice((await api("character/import",pack)).message);initialized=false;await refresh();$("characterFile").value=""}catch(e){notice(e.message)}finally{$("characterImport").disabled=false}};
 $("explore").onclick=async()=>{try{await api("explore",{});notice("Exploration started");await refresh()}catch(e){notice(e.message)}};
 $("pause").onclick=async()=>{try{await api("settings",{autonomous:false});$("settings").elements.autonomous.checked=false;notice("Future autonomous cycles paused; current task may finish.")}catch(e){notice(e.message)}};
-$("chatForm").onsubmit=async e=>{e.preventDefault();let m=$("message").value;$("send").disabled=true;try{let r=await api("chat",{message:m});notice(r.memory||"Reply saved to cache.");$("message").value="";await refresh()}catch(e){notice(e.message)}finally{$("send").disabled=false}};
+$("chatForm").onsubmit=async e=>{
+  e.preventDefault();
+  if(streaming)return;
+  let m=$("message").value.trim();
+  if(!m)return;
+  streaming=true;$("send").disabled=true;$("message").disabled=true;
+  const user=el("div","You: "+m,"msg user"), live=el("div","EVA: Thinking…","msg assistant");
+  $("chat").append(user,live);$("chat").scrollTop=$("chat").scrollHeight;
+  let answer="",done=false,reader;
+  try{
+    const res=await fetch("/api/chat/stream",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:m})});
+    if(!res.ok)throw Error("Streaming request failed.");
+    if(!res.body)throw Error("This browser does not support streaming.");
+    reader=res.body.getReader();
+    const decoder=new TextDecoder();let buffer="";
+    function handle(line){
+      if(!line.trim())return;
+      const event=JSON.parse(line);
+      if(event.type==="delta"){
+        answer+=event.text;live.textContent="EVA: "+answer+" ▌";
+        $("chat").scrollTop=$("chat").scrollHeight;
+      }else if(event.type==="saving"){
+        live.textContent="EVA: "+answer;notice("Saving completed reply…");
+      }else if(event.type==="done"){
+        done=true;live.textContent="EVA: "+answer;
+        notice(event.memory||"Reply saved to cache.");$("message").value="";
+      }else if(event.type==="error")throw Error(event.message||"Generation failed.");
+    }
+    while(true){
+      const chunk=await reader.read();
+      if(chunk.done){buffer+=decoder.decode();break;}
+      buffer+=decoder.decode(chunk.value,{stream:true});
+      let i;
+      while((i=buffer.indexOf("\n"))!==-1){const line=buffer.slice(0,i);buffer=buffer.slice(i+1);handle(line)}
+    }
+    if(buffer.trim())handle(buffer);
+    if(!done)throw Error("Stream interrupted. Check chat history before resending; EVA may still finish the reply.");
+  }catch(err){notice(err.message)}
+  finally{
+    if(reader){try{await reader.cancel()}catch(_){}}
+    user.remove();live.remove();streaming=false;chatSignature="";
+    $("send").disabled=false;$("message").disabled=false;await refresh();
+  }
+};
 refresh();setInterval(refresh,2500);
 </script></body></html>
