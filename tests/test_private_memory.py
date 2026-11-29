@@ -37,11 +37,14 @@ class PrivateMemoryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.old = eva.DATA
+        self.old_pem = eva.LOCAL_PEM
+        eva.LOCAL_PEM = Path(self.temp.name) / 'test-key.pem'
         eva.DATA = Path(self.temp.name) / "a"
         self.remote = FakeRemote()
 
     def tearDown(self):
         eva.DATA = self.old
+        eva.LOCAL_PEM = self.old_pem
         self.temp.cleanup()
 
     def switch(self, name):
