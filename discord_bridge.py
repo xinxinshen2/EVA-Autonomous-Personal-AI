@@ -2,7 +2,8 @@
 import asyncio
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+from collections import OrderedDict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -105,18 +106,88 @@ async def serve(token, owner_id):
     from fastapi import HTTPException
 
     intents = discord.Intents.none()
+    intents.guilds = True
     intents.dm_messages = True
     client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none(),
                             max_messages=None)
     active = asyncio.Lock()
     greeting_attempted = False
+    owner_channel = None
+    poll_task = None
+    cursor = discord.utils.time_snowflake(datetime.now(timezone.utc), high=True)
+    seen = OrderedDict()
+
+    async def process_message(message):
+        if not allowed(message, owner_id):
+            return
+        if owner_channel is None or message.channel.id != owner_channel.id:
+            return
+        if message.id in seen:
+            return
+        seen[message.id] = None
+        if len(seen) > 2048:
+            seen.popitem(last=False)
+        msg = message.content.strip()
+        if not msg:
+            print("Owner DM received without text; attachments are not supported.", flush=True)
+            return
+        print("Owner DM received.", flush=True)
+        async with active:
+            try:
+                if len(msg) > 4000:
+                    await owner_channel.send("Please send at most 4000 characters at once.")
+                    return
+                async with owner_channel.typing():
+                    for attempt in range(120):
+                        try:
+                            if attempt == 0:
+                                print("Processing owner DM (" + str(eva.STATE["activity"]) + ").", flush=True)
+                            result = await asyncio.to_thread(eva.chat, {"message": msg})
+                            break
+                        except HTTPException as exc:
+                            if exc.status_code != 409 or attempt == 119:
+                                raise
+                            await asyncio.sleep(2)
+                for part in split_reply(result["answer"]):
+                    await owner_channel.send(part)
+                print("Owner DM reply sent.", flush=True)
+            except HTTPException as exc:
+                print("EVA chat failed: HTTP " + str(exc.status_code) + ".", flush=True)
+                try:
+                    await owner_channel.send("EVA 正忙或本地模型暂时不可用，请稍后再试。")
+                except discord.HTTPException as send_exc:
+                    print("Discord error notice delivery failed: HTTP " + str(send_exc.status), flush=True)
+            except discord.HTTPException as exc:
+                print("Discord request failed: HTTP " + str(exc.status) + ", code " + str(exc.code) + ".", flush=True)
+            except Exception as exc:
+                print("Discord message processing failed: " + type(exc).__name__ + ".", flush=True)
+
+    async def poll_owner_dm():
+        # Only the verified owner's one-to-one channel, only messages after
+        # this process started. Gateway and REST share the same ID deduplication.
+        nonlocal cursor
+        print("Owner DM history fallback active (5-second checks).", flush=True)
+        while not client.is_closed():
+            try:
+                async for message in owner_channel.history(
+                        limit=50, after=discord.Object(id=cursor), oldest_first=True):
+                    if allowed(message, owner_id) and message.id not in seen:
+                        print("Owner DM recovered via history fallback.", flush=True)
+                        await process_message(message)
+                    cursor = max(cursor, message.id)
+            except discord.HTTPException as exc:
+                print("Owner DM history check failed: HTTP " + str(exc.status) + ".", flush=True)
+                await asyncio.sleep(30)
+            except Exception as exc:
+                print("Owner DM history check failed: " + type(exc).__name__ + ".", flush=True)
+                await asyncio.sleep(30)
+            await asyncio.sleep(5)
 
     @client.event
     async def on_ready():
-        nonlocal greeting_attempted
+        nonlocal greeting_attempted, owner_channel, poll_task
         print("EVA Discord connected. Owner-only DMs. No web server.", flush=True)
-        # Once per process, not on each Gateway reconnect. Set before awaiting
-        # to avoid duplicate DMs if another ready event arrives.
+        print("Discord bridge: owner-channel gateway + history fallback; discord.py " + discord.__version__, flush=True)
         if greeting_attempted:
             return
         greeting_attempted = True
@@ -125,9 +196,12 @@ async def serve(token, owner_id):
             if owner.bot:
                 print("Startup greeting skipped: configured owner is a bot.", flush=True)
                 return
-            # Wait for initial memory recovery and any current model work.
-            # The model generates a new greeting once; no fixed fallback.
+            owner_channel = await owner.create_dm()
+            # Channel ID comes from Discord's authenticated create-DM response,
+            # not from incoming message metadata.
+            print("Verified owner DM channel ready.", flush=True)
             async with active:
+                poll_task = asyncio.create_task(poll_owner_dm())
                 greeting = None
                 for attempt in range(120):
                     greeting = await asyncio.to_thread(generate_greeting, eva)
@@ -141,64 +215,33 @@ async def serve(token, owner_id):
             print("EVA startup greeting sent to configured owner.", flush=True)
         except discord.Forbidden:
             print("Startup greeting blocked. Open a DM with EVA and check Discord privacy settings.", flush=True)
-        except Exception:
-            print("Startup greeting generation, delivery or memory recording failed. Check local model, owner ID and connectivity.", flush=True)
+        except Exception as exc:
+            print("Startup greeting or DM setup failed: " + type(exc).__name__ + ".", flush=True)
 
     @client.event
     async def on_message(message):
-        if not isinstance(message.channel, discord.DMChannel) or message.author.bot:
+        if message.author.bot:
             return
-        if not allowed(message, owner_id):
-            print("Discord DM ignored: sender is not the configured owner. Check owner_user_id.", flush=True)
+        if message.author.id != owner_id:
             return
-        msg = message.content.strip()
-        if not msg:
-            print("Owner DM received without text; attachments are not supported.", flush=True)
+        if owner_channel is None:
+            print("Owner message received before DM channel setup; history fallback will check.", flush=True)
             return
-        print("Owner DM received.", flush=True)
-        if len(msg) > 4000:
-            await message.channel.send("Please send at most 4000 characters at once.")
+        if message.channel.id != owner_channel.id or message.guild is not None:
+            print("Owner message outside verified private DM ignored.", flush=True)
             return
-        if active.locked():
-            print("Owner DM waiting for current startup greeting or chat.", flush=True)
-            try:
-                await message.channel.send("正在处理上一项任务，稍后请再发一次消息。")
-            except discord.HTTPException as exc:
-                print("Discord busy notice delivery failed: HTTP " + str(exc.status), flush=True)
-            return
-        async with active:
-            try:
-                async with message.channel.typing():
-                    # Use exactly the same conversation and memory path as the web UI.
-                    # A busy scheduler is retried without duplicating accepted messages.
-                    for attempt in range(15):
-                        try:
-                            print("Processing owner DM (" + str(eva.STATE["activity"]) + ").", flush=True)
-                            result = await asyncio.to_thread(eva.chat, {"message": msg})
-                            break
-                        except HTTPException as exc:
-                            if exc.status_code != 409 or attempt == 14:
-                                raise
-                            await asyncio.sleep(2)
-                for part in split_reply(result["answer"]):
-                    await message.channel.send(part)
-                print("Owner DM reply sent.", flush=True)
-            except HTTPException as exc:
-                print("EVA chat failed: HTTP " + str(exc.status_code) + ".", flush=True)
-                try:
-                    await message.channel.send("EVA 正忙或本地模型暂时不可用，请稍后再试。")
-                except discord.HTTPException as send_exc:
-                    print("Discord error notice delivery failed: HTTP " + str(send_exc.status), flush=True)
-            except discord.HTTPException as exc:
-                print("Discord request failed: HTTP " + str(exc.status) + ", code " + str(exc.code) + ".", flush=True)
-            except Exception as exc:
-                # Never print chat content, credentials, request bodies or exception URLs.
-                print("Discord message processing failed: " + type(exc).__name__ + ".", flush=True)
+        print("Owner DM gateway event received.", flush=True)
+        await process_message(message)
 
     # Reuse the scheduler and database lifecycle, without binding an HTTP port.
     async with eva.lifespan(eva.app):
         async with client:
-            await client.start(token, reconnect=True)
+            try:
+                await client.start(token, reconnect=True)
+            finally:
+                if poll_task is not None:
+                    poll_task.cancel()
+                    await asyncio.gather(poll_task, return_exceptions=True)
 
 
 def main():
