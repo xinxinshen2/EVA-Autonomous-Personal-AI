@@ -1,11 +1,12 @@
 import json
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, AsyncMock
 from threading import Lock
-from discord_bridge import load_config, allowed, split_reply, generate_greeting
+from discord_bridge import load_config, allowed, split_reply, generate_greeting, send_startup_greeting
 
 
 class DiscordBridgeTests(unittest.TestCase):
@@ -71,6 +72,23 @@ class DiscordBridgeTests(unittest.TestCase):
             generate_greeting(eva)
         self.assertFalse(eva.LOCK.locked())
         self.assertEqual(eva.STATE["activity"], "idle")
+
+    def test_greeting_saved_only_after_successful_delivery(self):
+        eva = Mock()
+        eva.LOCK = Lock()
+        eva.settings.return_value = {"embedding": "model"}
+        owner = Mock()
+        owner.send = AsyncMock()
+        asyncio.run(send_startup_greeting(eva, owner, "主人，我醒来啦！"))
+        owner.send.assert_awaited_once_with("主人，我醒来啦！")
+        eva.remember.assert_called_once_with("assistant", "主人，我醒来啦！",
+                                             {"embedding": ""}, topic="startup_greeting",
+                                             source="discord:startup")
+        eva.remember.reset_mock()
+        owner.send.side_effect = RuntimeError("DM blocked")
+        with self.assertRaises(RuntimeError):
+            asyncio.run(send_startup_greeting(eva, owner, "another greeting"))
+        eva.remember.assert_not_called()
 
     def test_long_reply(self):
         body = "你好😀" * 1000
