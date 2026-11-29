@@ -53,7 +53,7 @@ DEFAULT = {
     "app_id": OWNER_APP_ID, "pem_path": "secrets/eva-private-key.pem",
     "repo": OWNER_PUBLIC_REPO,
     "private_repo": OWNER_PRIVATE_REPO, "private_sync": False, "sync_interval": 15,
-    "encryption_pem": "", "identity": "",
+    "encryption_pem": "", "identity": "", "encrypt_cloud_memory": True,
 }
 LOCK = threading.Lock()
 STOP = threading.Event()
@@ -550,10 +550,10 @@ def private_sync_once(mode="auto"):
         key = private_memory.key_from_pem(resolve_pem(s["encryption_pem"] or s["pem_path"]))
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
-            result = cloud_memory.sync(db, DATA, remote, key, mode)
+            result = cloud_memory.sync(db, DATA, remote, key, mode, encrypt=s["encrypt_cloud_memory"])
             # Restore encrypted memory first; repair missing avatar or identity from the seed.
             if mode == "auto" and install_remote_character(remote):
-                result = cloud_memory.sync(db, DATA, remote, key, "auto")
+                result = cloud_memory.sync(db, DATA, remote, key, "auto", encrypt=s["encrypt_cloud_memory"])
                 result = "restored"
         finally:
             remote.close()
@@ -787,7 +787,7 @@ def configure(body: dict):
         for k, cap in {"model":120,"embedding":120,"profile":6000,"identity":6000,"app_id":40,"pem_path":1000,"repo":180,"private_repo":180,"encryption_pem":1000}.items():
             if k in body:
                 s[k] = bounded(body[k], cap)
-        for k in ("autonomous", "publish", "thinking", "private_sync"):
+        for k in ("autonomous", "publish", "thinking", "private_sync", "encrypt_cloud_memory"):
             if k in body and isinstance(body[k], bool):
                 s[k] = body[k]
         for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192),("sync_interval",5,1440)):
