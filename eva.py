@@ -42,8 +42,9 @@ DEFAULT = {
     "context": 4096, "thinking": False,
     "profile": "", "autonomous": False, "interval": 30,
     "curiosity": 35, "threshold": 80, "publish": False,
-    "app_id": "", "pem_path": "secrets/eva-private-key.pem", "repo": "",
-    "private_repo": "", "private_sync": False, "sync_interval": 15,
+    "app_id": "", "pem_path": "secrets/eva-private-key.pem",
+    "repo": "xinxinshen2/EVA-Lifelong-Memory",
+    "private_repo": "xinxinshen2/EVA-Private-Memory", "private_sync": False, "sync_interval": 15,
     "encryption_pem": "", "identity": "",
 }
 LOCK = threading.Lock()
