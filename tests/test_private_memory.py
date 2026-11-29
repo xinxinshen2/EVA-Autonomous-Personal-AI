@@ -170,6 +170,20 @@ class PrivateMemoryTests(unittest.TestCase):
         with self.assertRaises((ValueError, OSError)):
             pm.avatar_bytes(base64.b64encode(b"not an image").decode("ascii"))
 
+    def test_remote_character_only_installs_when_missing(self):
+        image = io.BytesIO()
+        Image.new("RGB", (24, 32), (120, 210, 230)).save(image, format="JPEG")
+        pack = {"version": 1, "type": "eva-character",
+                "identity": "seed personality", "avatar": base64.b64encode(image.getvalue()).decode("ascii")}
+        eva.save_settings(eva.settings() | {"identity": "existing custom personality"})
+        remote = Mock()
+        remote.get.return_value = (json.dumps(pack).encode(), "seed-sha")
+        self.assertTrue(eva.install_remote_character(remote))
+        self.assertEqual(eva.settings()["identity"], "existing custom personality")
+        self.assertEqual(eva.character_avatar().body, image.getvalue())
+        self.assertFalse(eva.install_remote_character(remote))
+        remote.get.assert_called_once_with("character/bootstrap.json")
+
     def test_defaults(self):
         s = eva.settings()
         self.assertFalse(s["private_sync"])
