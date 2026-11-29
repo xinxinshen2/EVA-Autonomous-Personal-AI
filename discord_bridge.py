@@ -59,10 +59,28 @@ async def serve(token, owner_id):
     client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none(),
                             max_messages=None)
     active = asyncio.Lock()
+    greeting_attempted = False
 
     @client.event
     async def on_ready():
+        nonlocal greeting_attempted
         print("EVA Discord connected. Owner-only DMs. No web server.", flush=True)
+        # Once per process, not on each Gateway reconnect. Set before awaiting
+        # to avoid duplicate DMs if another ready event arrives.
+        if greeting_attempted:
+            return
+        greeting_attempted = True
+        try:
+            owner = await client.fetch_user(owner_id)
+            if owner.bot:
+                print("Startup greeting skipped: configured owner is a bot.", flush=True)
+                return
+            await owner.send("主人，EVA上线啦！今天也可以随时来找我聊天哦～ 💙")
+            print("EVA startup greeting sent to configured owner.", flush=True)
+        except discord.Forbidden:
+            print("Startup greeting blocked. Open a DM with EVA and check Discord privacy settings.", flush=True)
+        except Exception:
+            print("Startup greeting could not be sent. Check owner ID and Discord connectivity.", flush=True)
 
     @client.event
     async def on_message(message):
