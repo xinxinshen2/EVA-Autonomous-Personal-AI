@@ -111,7 +111,7 @@ async def send_startup_greeting(eva, owner, greeting):
 async def serve(token, owner_id):
     import discord
     import eva
-    from fastapi import HTTPException
+    from interruptible_chat import Inbox, run_inbox
 
     intents = discord.Intents.none()
     intents.guilds = True
@@ -122,6 +122,8 @@ async def serve(token, owner_id):
     greeting_attempted = False
     owner_channel = None
     poll_task = None
+    chat_task = None
+    inbox = Inbox()
     cursor = discord.utils.time_snowflake(datetime.now(timezone.utc), high=True)
     seen = OrderedDict()
 
@@ -139,36 +141,14 @@ async def serve(token, owner_id):
         if not msg:
             print("Owner DM received without text; attachments are not supported.", flush=True)
             return
-        print("Owner DM received.", flush=True)
-        async with active:
+        if len(msg) > 4000:
             try:
-                if len(msg) > 4000:
-                    await owner_channel.send("Please send at most 4000 characters at once.")
-                    return
-                async with owner_channel.typing():
-                    for attempt in range(120):
-                        try:
-                            if attempt == 0:
-                                print("Processing owner DM (" + str(eva.STATE["activity"]) + ").", flush=True)
-                            result = await asyncio.to_thread(eva.chat, {"message": msg})
-                            break
-                        except HTTPException as exc:
-                            if exc.status_code != 409 or attempt == 119:
-                                raise
-                            await asyncio.sleep(2)
-                for part in split_reply(result["answer"]):
-                    await owner_channel.send(part)
-                print("Owner DM reply sent.", flush=True)
-            except HTTPException as exc:
-                print("EVA chat failed: HTTP " + str(exc.status_code) + ".", flush=True)
-                try:
-                    await owner_channel.send("EVA 正忙或本地模型暂时不可用，请稍后再试。")
-                except discord.HTTPException as send_exc:
-                    print("Discord error notice delivery failed: HTTP " + str(send_exc.status), flush=True)
-            except discord.HTTPException as exc:
-                print("Discord request failed: HTTP " + str(exc.status) + ", code " + str(exc.code) + ".", flush=True)
-            except Exception as exc:
-                print("Discord message processing failed: " + type(exc).__name__ + ".", flush=True)
+                await owner_channel.send("Please send at most 4000 characters at once.")
+            except discord.HTTPException:
+                print("Owner DM length notice failed.", flush=True)
+            return
+        print("Owner DM received.", flush=True)
+        inbox.add(message.id, msg)
 
     async def poll_owner_dm():
         # Only the verified owner's one-to-one channel, only messages after
@@ -193,9 +173,9 @@ async def serve(token, owner_id):
 
     @client.event
     async def on_ready():
-        nonlocal greeting_attempted, owner_channel, poll_task
+        nonlocal greeting_attempted, owner_channel, poll_task, chat_task
         print("EVA Discord connected. Owner-only DMs. No web server.", flush=True)
-        print("Discord bridge: owner-channel gateway + history fallback; discord.py " + discord.__version__, flush=True)
+        print("Discord bridge: interruptible chat + gateway/history fallback; discord.py " + discord.__version__, flush=True)
         if greeting_attempted:
             return
         greeting_attempted = True
@@ -210,6 +190,7 @@ async def serve(token, owner_id):
             print("Verified owner DM channel ready.", flush=True)
             async with active:
                 poll_task = asyncio.create_task(poll_owner_dm())
+                chat_task = asyncio.create_task(run_inbox(eva, inbox, owner_channel, active, split_reply))
                 greeting = None
                 for attempt in range(120):
                     greeting = await asyncio.to_thread(generate_greeting, eva)
@@ -247,9 +228,11 @@ async def serve(token, owner_id):
             try:
                 await client.start(token, reconnect=True)
             finally:
-                if poll_task is not None:
-                    poll_task.cancel()
-                    await asyncio.gather(poll_task, return_exceptions=True)
+                tasks = [task for task in (poll_task, chat_task) if task is not None]
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def main():
