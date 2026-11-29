@@ -1,0 +1,218 @@
+"""Interruptible owner chat. No fixed debounce; one model worker at a time."""
+import asyncio
+import json
+import re
+from collections import OrderedDict
+
+import httpx
+
+
+class Inbox:
+    def __init__(self):
+        self.pending = OrderedDict()
+        self.changed = asyncio.Event()
+
+    def add(self, ident, text):
+        if ident not in self.pending:
+            self.pending[ident] = text
+            self.changed.set()
+
+    def snapshot(self):
+        return sorted(self.pending.items())
+
+    def acknowledge(self, batch):
+        for ident, _ in batch:
+            self.pending.pop(ident, None)
+
+    def is_current(self, batch):
+        return self.snapshot() == batch
+
+
+def pause_requested(text):
+    normalized = re.sub(r"[。！？!?，,.\s]+$", "", text.strip().lower())
+    return normalized in {"等等", "等一下", "等一等", "先别回答", "先别回", "先不要回答",
+                          "wait", "hold on", "don't answer yet", "stop"}
+
+
+async def finish_thread(fn, *args):
+    """Do not release the shared worker lock while a synchronous DB/model task runs."""
+    task = asyncio.create_task(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await task
+        finally:
+            raise
+
+
+def record_inputs(eva, batch):
+    """Save each received message once, independently of generated answers."""
+    ids = []
+    with eva.db() as conn:
+        for ident, text in batch:
+            source = "discord:message:" + str(ident)
+            row = conn.execute("SELECT id FROM memories WHERE kind='user' AND source=?",
+                               (source,)).fetchone()
+            if row:
+                ids.append(row[0])
+                continue
+            cur = conn.execute(
+                "INSERT INTO memories(kind,body,topic,source,created,vector,embed_model) "
+                "VALUES(?,?,?,?,?,NULL,NULL)",
+                ("user", text, "", source, eva.time.time()))
+            ids.append(cur.lastrowid)
+    eva.request_sync()
+    return ids
+
+
+def prepare(eva, batch, ids):
+    s = eva.settings()
+    # The entire pending turn is sent once, not also as historical messages.
+    marks = ",".join("?" for _ in ids)
+    history = list(reversed(eva.rows(
+        "SELECT kind,body FROM memories WHERE kind IN ('user','assistant') "
+        "AND id NOT IN (" + marks + ") ORDER BY id DESC LIMIT 6", tuple(ids))))
+    # Raw inputs remain complete in SQLite. Bound only the inference context.
+    merged = "\n".join(text for _, text in batch)
+    prompt = merged[-6500:]
+    memory = eva.retrieve(prompt, s)
+    system = eva.conversation_system(s, memory)
+    return s, history, prompt, eva.model_request(
+        s, system, prompt, stream=True, history=eva.dialogue_messages(history))
+
+
+async def generate(eva, request):
+    """Cancellation closes the streaming HTTP request, rather than killing a thread."""
+    parts, size, done = [], 0, False
+    async with httpx.AsyncClient(timeout=240, trust_env=False) as client:
+        async with client.stream("POST", eva.OLLAMA + "/api/chat", json=request) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if event.get("error"):
+                    raise ValueError("Model streaming failed.")
+                token = event.get("message", {}).get("content", "")
+                if not isinstance(token, str):
+                    raise ValueError("Invalid model token.")
+                size += len(token)
+                if size > 12000:
+                    raise ValueError("Model output exceeds memory limit.")
+                parts.append(token)
+                if event.get("done") is True:
+                    done = True
+                    break
+    answer = "".join(parts).strip()
+    if not done or not answer:
+        raise ValueError("Incomplete or empty response.")
+    return answer
+
+
+async def generate_current(eva, inbox, batch, request):
+    """Return None for a superseded draft. Await cancellation before restarting."""
+    if not inbox.is_current(batch):
+        return None
+    inbox.changed.clear()
+    draft = asyncio.create_task(generate(eva, request))
+    new_input = asyncio.create_task(inbox.changed.wait())
+    try:
+        await asyncio.wait((draft, new_input), return_when=asyncio.FIRST_COMPLETED)
+        if not inbox.is_current(batch):
+            return None
+        return await draft
+    finally:
+        for task in (draft, new_input):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(draft, new_input, return_exceptions=True)
+
+
+def save_delivered(eva, s, ids, delivered):
+    if not delivered:
+        return None
+    answer = "".join(delivered)
+    with eva.db() as conn:
+        cur = conn.execute(
+            "INSERT INTO memories(kind,body,topic,source,created,vector,embed_model) "
+            "VALUES(?,?,?,?,?,NULL,NULL)",
+            ("assistant", answer, "", "discord:reply:" + ":".join(map(str, ids)),
+             eva.time.time()))
+        reply_id = cur.lastrowid
+    eva.request_sync()
+    return reply_id
+
+
+def extract(eva, s, ids, reply_id, prompt, answer, history):
+    try:
+        eva.extract_cognitive_memory(s, prompt, answer, recent=history,
+                                     source="chat:" + ":".join(map(str, [*ids, reply_id])))
+    except Exception:
+        # Already-delivered raw dialogue is committed.
+        pass
+
+
+async def run_inbox(eva, inbox, channel, active, split_reply):
+    """Only the send boundary commits a model answer; new input supersedes drafts."""
+    while True:
+        await inbox.changed.wait()
+        inbox.changed.clear()
+        if not inbox.pending:
+            continue
+        async with active:
+            while inbox.pending:
+                while (eva.STATE["sync_status"] == "waiting for initial sync"
+                       or not eva.LOCK.acquire(blocking=False)):
+                    await asyncio.sleep(.25)
+                batch = inbox.snapshot()
+                inbox.changed.clear()
+                try:
+                    eva.STATE["activity"] = "chatting"
+                    ids = await finish_thread(record_inputs, eva, batch)
+                    if not inbox.is_current(batch):
+                        continue
+                    if pause_requested(batch[-1][1]):
+                        print("Owner requested a pause; waiting for the next message.", flush=True)
+                        break
+                    async with channel.typing():
+                        s, history, prompt, request = await finish_thread(prepare, eva, batch, ids)
+                        if not inbox.is_current(batch):
+                            continue
+                        answer = await generate_current(eva, inbox, batch, request)
+                        if answer is None or not inbox.is_current(batch):
+                            print("New owner message: superseded draft discarded; regenerating.", flush=True)
+                            continue
+                    # Exiting typing() can await; check again immediately before sending.
+                    if not inbox.is_current(batch):
+                        continue
+                    delivered = []
+                    try:
+                        for part in split_reply(answer):
+                            await channel.send(part)
+                            delivered.append(part)
+                    finally:
+                        # Once transmission begins, finish this reply; new inputs belong
+                        # to the next turn. Save confirmed delivered portions only.
+                        inbox.acknowledge(batch)
+                        reply_id = await finish_thread(save_delivered, eva, s, ids, delivered)
+                    print("Owner DM reply sent.", flush=True)
+                    if reply_id is not None:
+                        await finish_thread(extract, eva, s, ids, reply_id,
+                                            prompt, "".join(delivered), history)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print("Owner chat failed: " + type(exc).__name__ + ".", flush=True)
+                    # If a new message superseded a failed draft, try the combined turn.
+                    if not inbox.is_current(batch) and any(
+                            ident in inbox.pending for ident, _ in batch):
+                        continue
+                    inbox.acknowledge(batch)
+                    try:
+                        await channel.send("这次没能完成回复，主人可以再试一次。")
+                    except Exception:
+                        print("Owner chat error notice delivery failed.", flush=True)
+                finally:
+                    eva.STATE["activity"] = "idle"
+                    eva.LOCK.release()
