@@ -30,9 +30,10 @@ def load_config(path=CONFIG):
 
 
 def allowed(message, owner_id):
+    # Gateway-created DMChannel objects may have recipient=None even for valid DMs.
+    # on_message separately requires an actual DMChannel (not group or guild).
     return (message.guild is None and not message.author.bot
-            and message.author.id == owner_id
-            and getattr(message.channel, "recipient", None) is not None)
+            and message.author.id == owner_id)
 
 
 def split_reply(text, limit=1900):
@@ -145,16 +146,25 @@ async def serve(token, owner_id):
 
     @client.event
     async def on_message(message):
-        if not isinstance(message.channel, discord.DMChannel) or not allowed(message, owner_id):
+        if not isinstance(message.channel, discord.DMChannel) or message.author.bot:
+            return
+        if not allowed(message, owner_id):
+            print("Discord DM ignored: sender is not the configured owner. Check owner_user_id.", flush=True)
             return
         msg = message.content.strip()
         if not msg:
+            print("Owner DM received without text; attachments are not supported.", flush=True)
             return
+        print("Owner DM received.", flush=True)
         if len(msg) > 4000:
             await message.channel.send("Please send at most 4000 characters at once.")
             return
         if active.locked():
-            await message.channel.send("EVA is still processing your previous message.")
+            print("Owner DM waiting for current startup greeting or chat.", flush=True)
+            try:
+                await message.channel.send("正在处理上一项任务，稍后请再发一次消息。")
+            except discord.HTTPException as exc:
+                print("Discord busy notice delivery failed: HTTP " + str(exc.status), flush=True)
             return
         async with active:
             try:
@@ -163,6 +173,7 @@ async def serve(token, owner_id):
                     # A busy scheduler is retried without duplicating accepted messages.
                     for attempt in range(15):
                         try:
+                            print("Processing owner DM (" + str(eva.STATE["activity"]) + ").", flush=True)
                             result = await asyncio.to_thread(eva.chat, {"message": msg})
                             break
                         except HTTPException as exc:
@@ -171,11 +182,18 @@ async def serve(token, owner_id):
                             await asyncio.sleep(2)
                 for part in split_reply(result["answer"]):
                     await message.channel.send(part)
+                print("Owner DM reply sent.", flush=True)
             except HTTPException as exc:
-                await message.channel.send("EVA is busy or the local model is unavailable. Please try again.")
-            except Exception:
+                print("EVA chat failed: HTTP " + str(exc.status_code) + ".", flush=True)
+                try:
+                    await message.channel.send("EVA 正忙或本地模型暂时不可用，请稍后再试。")
+                except discord.HTTPException as send_exc:
+                    print("Discord error notice delivery failed: HTTP " + str(send_exc.status), flush=True)
+            except discord.HTTPException as exc:
+                print("Discord request failed: HTTP " + str(exc.status) + ", code " + str(exc.code) + ".", flush=True)
+            except Exception as exc:
                 # Never print chat content, credentials, request bodies or exception URLs.
-                print("Discord message processing failed.", flush=True)
+                print("Discord message processing failed: " + type(exc).__name__ + ".", flush=True)
 
     # Reuse the scheduler and database lifecycle, without binding an HTTP port.
     async with eva.lifespan(eva.app):
