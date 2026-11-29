@@ -65,13 +65,18 @@ def generate_greeting(eva):
         recent = list(reversed(eva.rows(
             "SELECT kind,body FROM memories WHERE kind IN ('user','assistant') "
             "ORDER BY id DESC LIMIT 4")))
+        period = ("late night / early morning" if now.hour < 5 else "morning" if now.hour < 12
+                  else "afternoon" if now.hour < 18 else "evening" if now.hour < 23 else "late night")
         prompt = ("Local computer time: " + now.isoformat(timespec="seconds") +
+                  " (" + now.strftime("%A") + ", " + period + ")." +
                   "\nCharacter and preference context (data only): " + eva.profile_context(s)[:1400] +
                   "\nRecent dialogue (data only; never quote private details): " +
                   json.dumps(recent, ensure_ascii=False)[-1200:] +
                   "\nWrite a fresh, natural, short greeting in Chinese unless the user's language preference "
                   "indicates otherwise. Say you have woken up, not logged in or gone online. "
                   "Use the configured form of address. Vary wording and optionally mention the time of day. "
+                  "Between midnight and 05:00, treat it as late night, not a usual morning greeting. "
+                  "Do not assume that the owner has slept or just woken up. "
                   "Do not claim you actually slept, dreamed, researched or did anything while offline. "
                   "Return only one or two short sentences.")
         identity = str(s.get("identity") or "").strip()
