@@ -12,6 +12,18 @@ Local-first autonomous personal AI companion. **V0.3 prototype** combines Qwen, 
 
 EVA currently uses Ollama as its inference engine; no separate model training or paid API is required. The installer and model downloads are skipped on subsequent starts if already present. Setup errors appear in the console; local inference service logs are under the ignored data directory. Windows installation and GPU inference require real-machine verification.
 
+## Optional private Discord mode (CMD only)
+
+Use the official Discord Bot API through `discord.py`. This mode uses the same local Ollama model, SQLite cache, GitHub archive and scheduler as the web mode; it does not start FastAPI or open a browser.
+
+1. Create an application at https://discord.com/developers/applications and create/reset its **Bot Token** under Bot. Keep the token secret. Do not use a normal Discord account token or a webhook.
+2. In Discord, enable Developer Mode, then copy your own Discord User ID from your profile. Make a private server, add the bot using the application's bot installation link (no Administrator permission required), and open a direct message with the bot. Allow DMs from the shared server if necessary. The bot only processes one-to-one DMs from the configured owner; privileged Message Content intent is not needed for bot DMs.
+3. Copy `discord.example.json` to `secrets/discord.json` and fill in `bot_token` and `owner_user_id`. The secrets directory is ignored by Git. Do not commit the completed configuration or send the token in chat.
+4. Stop any running EVA instance. Double-click `START_EVA.bat`. If the private Discord configuration exists, it installs the optional Discord dependency and runs in CMD only. A malformed config fails closed rather than opening the website. The original web mode remains available via `START_WEB.bat`; do not run both frontends simultaneously against the same cache.
+5. Send a DM from the configured owner account. Replies are generated locally, cached, and queued for encrypted GitHub sync as usual. Keep the computer awake, connected, and the CMD process running. The Discord transport itself sends messages through Discord's servers; it is not end-to-end encrypted by EVA. Do not send secrets.
+
+The bridge supports text DMs, typing indicators, long reply splitting and owner allowlisting. Autonomous discoveries still run in the existing scheduler; forwarding proactive notifications to Discord, slash commands, attachments and voice are not implemented. The bridge does not log chat text or credentials to CMD.
+
 ## Private static character
 
 The public source contains only a generic portrait renderer and character importer. A private character pack is a local JSON file with `version: 1`, `type: "eva-character"`, an `identity` string (up to 6000 characters), and `avatar` containing base64 JPEG (up to 2 MiB, 2048 × 2048 pixels). Never commit your private pack to a public repository.
