@@ -1,48 +1,58 @@
 # EVA — Evolving Virtual Agent
 
-Local-first autonomous personal AI companion. **V0.1 prototype**: persistent memory, local chat, bounded proactive exploration, preference feedback and optional GitHub App publication. No model weights are trained; the agent improves its stored knowledge and preference estimates.
+Local-first autonomous personal AI companion. **V0.2 prototype** combines Qwen, persistent private memory, local RAG, bounded exploration, preference feedback, proactive messages, and optional encrypted GitHub memory sync. Model weights are not trained.
 
-## Start on Windows
+## Windows quick start
 
-1. Install Python 3.11/3.12 and Ollama from https://ollama.com/.
-2. Pull a model that fits your machine, e.g. `ollama pull qwen3.5:9b-q4_K_M` (new default; use `qwen3.5:4b` if GPU memory is insufficient, or select another installed model in EVA); pull `ollama pull qwen3-embedding:0.6b` for optional vector retrieval. Model tags are examples; check `ollama list` and the Ollama library if a tag is unavailable.
-3. Download/clone this repository. Double-click START_EVA.bat. Open http://127.0.0.1:8765.
-4. Write your interests in Settings, save, then run Explore once. Enable autonomous exploration when satisfied. The computer, Ollama and EVA must be running.
-5. Optional: set App ID and absolute path to your PEM file (outside this repository), owner/repo, then Test GitHub. Only install the App on the memory repository, not this source repository. Enable publication separately. Test performs authentication and repository access checks, not a write.
+1. Install Python 3.11/3.12 and [Ollama](https://ollama.com/).
+2. Pull models:
+   ```bash
+   ollama pull qwen3.5:9b-q4_K_M
+   ollama pull qwen3-embedding:0.6b
+   ```
+   Check `ollama list` if a tag is unavailable. On 8 GB VRAM, try 4096 context and thinking off first; switch to 4B if needed. Existing saved settings are preserved.
+3. Download or clone this repository. Double-click `START_EVA.bat`, then open http://127.0.0.1:8765.
+4. In Settings, choose your model, personality and interests. Save and run Explore now to try the agent. Enable autonomy only after testing.
+
+## GitHub setup (optional)
+
+Create one GitHub App with Contents: read and write; install it on **only** these memory repositories:
+- `owner/EVA-Lifelong-Memory` (Public): public source links.
+- `owner/EVA-Private-Memory` (Private): encrypted memory snapshots.
+
+Never authorize the source repository for EVA's memory App. Keep the PEM outside all repositories. Enter the App ID, absolute PEM path and repository names in Settings. Do not send the PEM to a chatbot or put it in a repository. Test private access with automatic sync disabled, then enable private sync and save. The default interval is 15 minutes; Sync now is also available. Public publication is separately disabled by default.
+
+### Moving to another computer
+
+1. Install EVA, Python, Ollama and the model. Keep the new profile/personality and chat history empty.
+2. Configure the same App ID, PEM path and private repository. If authentication key was rotated, set the optional Original encryption PEM path to the old PEM.
+3. Save & test private access with automatic sync off. Enable sync and save. Use Sync now (or let the scheduler run). An empty local memory is automatically restored from the existing snapshot.
+4. The agent starts rebuilding missing embeddings in the background. Keyword search works while the vector index is rebuilding.
+5. If both computers have edited their memory independently, EVA refuses automatic overwrite. Keep a separate backup; choose Restore remote memory only if you want remote history to replace the local one. EVA writes a local pre-restore JSON copy before replacing nonempty memory. This is not a multi-device merge system.
+
+### Encryption and limits
+
+Private snapshots include profile, personality, conversations, discoveries, reflections and feedback. They omit credentials, file paths, model settings, sync switches and derived embeddings. Compressed JSON is encrypted using AES-256-GCM with a fresh random key, which is wrapped using RSA-OAEP. By default the GitHub App PEM is also the decryption key. An optional separate RSA PEM path allows continued decryption after authentication key rotation. Keep an offline backup of the original encryption PEM: **losing it means losing access to encrypted history**. Revoking the GitHub App key does not make old encrypted data unreadable to someone who still has that key.
+
+Each changed snapshot writes encrypted chunks and publishes its manifest last, using GitHub blob SHA conflict checks. Unchanged memory is not uploaded again. The private repository visibility and identity are checked before writes. This is a single-writer, full-snapshot prototype, not unlimited storage: a snapshot is limited to 32 MiB uncompressed and 12 MiB encrypted, and Git history accumulates older chunks. Use a local backup and do not rely on GitHub as the only permanent store. Private memory can contain sensitive conversation text; avoid entering passwords, private keys and tokens. The local SQLite database and pre-restore JSON backups are not encrypted by this feature. Git history is not a reliable deletion mechanism.
 
 ## How it works
 
-- A scheduler wakes at a configurable interval; one worker runs at a time. Fixed public research categories bound network access and prevent private profile text from becoming search queries. V0.1 uses arXiv metadata, so it is research-focused rather than a general web browser.
-- EVA chooses a topic using the profile, feedback and recent topics, reads public paper metadata, and predicts whether it is worth sharing. The model cannot issue shell commands, call arbitrary URLs, or access the GitHub key.
-- SQLite stores raw conversations, discoveries, feedback and state. Optional Ollama embeddings support cosine retrieval; keyword retrieval is a fallback. Context is rebuilt for each call with bounded excerpts. No complete history is stuffed into context.
-- Feedback updates category-level preferences; chat-derived profile notes are explicitly marked as tentative. Periodic consolidation summarizes recent notes without deleting raw records.
-- The local activity page shows proactive messages. No external messaging or notification service yet. The UI polls the backend.
-- GitHub publication is **off by default**. The publisher is limited to the configured repository and deterministic public arXiv identifiers/links under discoveries/. It never exports chat, profile, generated reflections, embeddings or full paper text. Even selected public links may reveal interests. Enable only if you accept that disclosure. Disable anytime; public Git history cannot be reliably erased.
-- GitHub App uses a short-lived installation token narrowed to the target repository. The key is read locally and is never sent to the LLM. App-authored writes use GitHub's default identity. GitHub App connection must be tested locally.
-- Local server only; do not expose it to the internet. No paid LLM API required. arXiv/GitHub require internet access. The app is experimental and predictions can be wrong.
+- One worker at a time; autonomy, sync and indexing run on a bounded scheduler. Settings and feedback edits may briefly be rejected while the worker is busy.
+- EVA selects from allowed public topics based on profile, notes, feedback and curiosity. Search providers: arXiv metadata and Hacker News discussion metadata via Algolia. It does not read linked articles, browse arbitrary sites or verify all claims; recommendations are predictions.
+- Only fixed public category queries are sent to these search providers. Raw profile and chat content are not part of those queries. Topics themselves may reveal interests.
+- Local SQLite stores raw memories. Optional Ollama embeddings support cosine retrieval, with lexical fallback; bounded context is rebuilt for each response. Missing vectors are reindexed one record per idle cycle. Memory consolidation preserves original notes.
+- Proactive messages appear in the local web conversation and activity page; no external push service yet. The PC, Ollama and EVA must be running.
+- Public publication exports only deterministic arXiv or Hacker News source links under discoveries/. No generated summaries, profile or conversation text are exported. Public selections can still reveal interests; enable only if acceptable.
+- The GitHub App receives short-lived repository-scoped tokens. The model cannot read PEM files, execute shell commands or choose arbitrary URLs.
+- The server binds to localhost only. Do not expose it to the internet.
 
-## Model defaults
-
-Qwen3.5 9B Q4_K_M, 4096 context tokens (adjustable to 8192), thinking disabled by default; structured calls disable thinking. Model fit and speed depend on free VRAM, context and Ollama configuration. Existing installations keep their saved model until changed in Settings. These defaults have not been benchmarked on the target PC.
-
-## Planned private memory repositories (not implemented yet)
-
-- EVA-Private-Identity: user profile and preferences.
-- EVA-Private-Conversations: private dialogue and episodic memory.
-- EVA-Private-Knowledge: internal knowledge and reflections.
-
-Use separate private repositories, explicit opt-in, visibility checks before each write, repository-scoped tokens and local cache. Private repository visibility is access control, not end-to-end encryption. Do not upload raw private data until the sync/privacy design is implemented and verified. The public publisher remains separate and only exports public source links.
-
-## Configuration and data
-
-Data lives in data/eva.sqlite3, ignored by Git. Back it up privately. Do not commit PEMs or database files. Delete the database only while EVA is stopped if you want to reset all memory. Settings are local. Do not share the data directory.
-
-## Tests
+## Testing
 
 `python -m unittest discover -s tests -v`
 
-Tests cover pure logic and persistence; real model, network, GPU and GitHub App integration require local testing. No performance or model-improvement benchmark is claimed yet.
+Offline tests cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, conflict handling, visibility guards and public/private separation. GitHub Actions runs Python compile checks and unit tests on pushes. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
 
 ## Roadmap
 
-More search providers, stronger source verification, memory deduplication and provenance, explicit memory edit/delete UI, reliable delivery and publication retry queues, richer visual states, evaluation against held-out preference judgments, optional LoRA experiments.
+Incremental sync and retention policy, explicit memory deletion/export controls, broader safe search sources, deduplication and provenance, notification delivery, stronger local resource management, and evaluation of preference learning. Optional parameter training is a separate future experiment.
