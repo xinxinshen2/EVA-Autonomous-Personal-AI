@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import eva
-from interruptible_chat import Inbox, generate_current, pause_requested, record_inputs, run_inbox
+from interruptible_chat import Inbox, generate_current, pause_requested, record_inputs, run_inbox, discord_message_timestamp
 
 
 class Channel:
@@ -92,6 +92,11 @@ class InterruptibleTests(unittest.IsolatedAsyncioTestCase):
             batch = [(10, "first"), (11, "second")]
             self.assertEqual(record_inputs(eva, batch), record_inputs(eva, batch))
             self.assertEqual(len(eva.rows("SELECT id FROM memories")), 2)
+
+    async def test_message_timestamp_comes_from_snowflake(self):
+        ms = 1795993860000
+        snowflake = ((ms - 1420070400000) << 22) | 42
+        self.assertEqual(discord_message_timestamp(snowflake), ms / 1000)
 
     async def test_pause_commands_are_exact(self):
         self.assertTrue(pause_requested("等等！"))
