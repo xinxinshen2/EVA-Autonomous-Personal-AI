@@ -4,15 +4,13 @@ Local-first autonomous personal AI companion. **V0.2 prototype** combines Qwen, 
 
 ## Windows quick start
 
-1. Install Python 3.11/3.12 and [Ollama](https://ollama.com/).
-2. Pull models:
-   ```bash
-   ollama pull qwen3.5:9b-q4_K_M
-   ollama pull qwen3-embedding:0.6b
-   ```
-   Check `ollama list` if a tag is unavailable. On 8 GB VRAM, try 4096 context and thinking off first; switch to 4B if needed. Existing saved settings are preserved.
-3. Download or clone this repository. Double-click `START_EVA.bat`, then open http://127.0.0.1:8765.
-4. In Settings, choose your model, personality and interests. Save and run Explore now to try the agent. Enable autonomy only after testing.
+1. Install Python 3.11/3.12 and Git. Clone this repository.
+2. Double-click `START_EVA.bat`. It creates the Python environment, detects Ollama, installs the official Ollama package through Windows Package Manager (winget) if missing, starts its local inference service, and downloads only missing configured models.
+3. The defaults are `qwen3.5:9b-q4_K_M` and `qwen3-embedding:0.6b`. The first run needs internet access and several GB of free disk space. Existing models and saved model settings are preserved. If winget is unavailable, install Ollama from https://ollama.com/download/windows and retry.
+4. Once setup is ready, EVA opens http://127.0.0.1:8765. On 8 GB VRAM, try 4096 context and thinking off first; switch to a smaller installed model if needed.
+5. In Settings, choose personality and interests. Save and run Explore now to try the agent. Enable autonomy only after testing.
+
+EVA currently uses Ollama as its inference engine; no separate model training or paid API is required. The installer and model downloads are skipped on subsequent starts if already present. Setup errors appear in the console; local inference service logs are under the ignored data directory. Windows installation and GPU inference require real-machine verification.
 
 ## Updating on Windows
 
@@ -28,7 +26,7 @@ Never authorize the source repository for EVA's memory App. Keep the PEM locally
 
 ### Moving to another computer
 
-1. Install EVA, Python, Ollama and the model. Keep the new profile/personality and chat history empty.
+1. Install Python and clone EVA. Its launcher installs Ollama and missing models. Keep the new profile/personality and chat history empty.
 2. For the original owner, place the PEM in secrets/eva-private-key.pem before starting EVA. Other users configure their own App ID, PEM path and private repository. If authentication key was rotated, set the optional Original encryption PEM path to the old PEM.
 3. The owner's fresh installation attempts automatic recovery on startup. For other configurations, test private access, enable sync and save. Use Sync now if needed. An empty local memory is automatically restored from an existing snapshot; if recovery fails, review the status before starting new conversations.
 4. The agent starts rebuilding missing embeddings in the background. Keyword search works while the vector index is rebuilding.
