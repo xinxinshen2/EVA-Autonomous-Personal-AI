@@ -46,6 +46,11 @@ async def finish_thread(fn, *args):
             raise
 
 
+def discord_message_timestamp(ident):
+    # Discord snowflake timestamps are UTC milliseconds since 2015-01-01.
+    return ((int(ident) >> 22) + 1420070400000) / 1000
+
+
 def record_inputs(eva, batch):
     """Save each received message once, independently of generated answers."""
     ids = []
@@ -60,7 +65,7 @@ def record_inputs(eva, batch):
             cur = conn.execute(
                 "INSERT INTO memories(kind,body,topic,source,created,vector,embed_model) "
                 "VALUES(?,?,?,?,?,NULL,NULL)",
-                ("user", text, "", source, eva.time.time()))
+                ("user", text, "", source, discord_message_timestamp(ident)))
             ids.append(cur.lastrowid)
     eva.request_sync()
     return ids
@@ -71,13 +76,17 @@ def prepare(eva, batch, ids):
     # The entire pending turn is sent once, not also as historical messages.
     marks = ",".join("?" for _ in ids)
     history = list(reversed(eva.rows(
-        "SELECT kind,body FROM memories WHERE kind IN ('user','assistant') "
+        "SELECT kind,body,created,topic,source FROM memories WHERE kind IN ('user','assistant') "
         "AND id NOT IN (" + marks + ") ORDER BY id DESC LIMIT 6", tuple(ids))))
     # Raw inputs remain complete in SQLite. Bound only the inference context.
     merged = "\n".join(text for _, text in batch)
     prompt = merged[-6500:]
     memory = eva.retrieve(prompt, s)
-    system = eva.conversation_system(s, memory)
+    system = eva.conversation_system(s, memory, history,
+                                     [discord_message_timestamp(ident) for ident, _ in batch])
+    identity = str(s.get("identity") or "").strip()
+    print("Chat character: " + (str(len(identity)) + " characters loaded" if identity else "MISSING")
+          + "; local time " + eva.local_timestamp(eva.time.time()) + ".", flush=True)
     return s, history, prompt, eva.model_request(
         s, system, prompt, stream=True, history=eva.dialogue_messages(history))
 
