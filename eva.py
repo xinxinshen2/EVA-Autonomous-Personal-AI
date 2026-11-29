@@ -520,7 +520,7 @@ def private_sync_once(mode="auto"):
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
             result = cloud_memory.sync(db, DATA, remote, key, mode)
-            # Restore encrypted memory first. The seed is only for missing avatars.
+            # Restore encrypted memory first; repair missing avatar or identity from the seed.
             if mode == "auto" and install_remote_character(remote):
                 result = cloud_memory.sync(db, DATA, remote, key, "auto")
                 result = "restored"
@@ -638,23 +638,29 @@ def install_character(body, *, only_missing=False):
     image = private_memory.avatar_bytes(body.get("avatar"))
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        if only_missing and c.execute("SELECT 1 FROM character WHERE id=1").fetchone():
-            return False
+        has_avatar = c.execute("SELECT 1 FROM character WHERE id=1").fetchone() is not None
         row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
         saved = json.loads(row[0]) if row else {}
-        # A bootstrap never overwrites an existing custom personality.
-        if not only_missing or not str(saved.get("identity", "")).strip():
+        # Avatar and personality can be restored independently. Never replace
+        # a nonempty custom identity during automatic bootstrap.
+        has_identity = bool(str(saved.get("identity") or "").strip())
+        if only_missing and has_avatar and (has_identity or not identity.strip()):
+            return False
+        if not only_missing or (not has_identity and identity.strip()):
             saved["identity"] = identity
-        c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(saved),))
-        c.execute("INSERT OR REPLACE INTO character VALUES (1,?)", (image,))
+            c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(saved),))
+        if not only_missing or not has_avatar:
+            c.execute("INSERT OR REPLACE INTO character VALUES (1,?)", (image,))
     request_sync()
     return True
 
 
 def install_remote_character(remote):
+    s = settings()
     with db() as c:
-        if c.execute("SELECT 1 FROM character WHERE id=1").fetchone():
-            return False
+        has_avatar = c.execute("SELECT 1 FROM character WHERE id=1").fetchone() is not None
+    if has_avatar and str(s.get("identity") or "").strip():
+        return False
     remote.check()
     raw, _ = remote.get("character/bootstrap.json")
     if raw is None:
