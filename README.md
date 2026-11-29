@@ -14,19 +14,7 @@ EVA currently uses Ollama as its inference engine; no separate model training or
 
 ## Web chat streaming
 
-The browser uses actual Ollama token streaming via the local NDJSON endpoint. The response appears progressively while the model generates it. Only completed, nonempty model replies are saved as a conversation pair and queued for private GitHub sync. Internal thinking tokens are not displayed. If the browser disconnects, the worker may still complete and save the conversation; check history before resending. Discord remains non-streaming and sends the completed reply without repeated message edits.
-
-## Optional private Discord mode (CMD only)
-
-Use the official Discord Bot API through `discord.py`. This mode uses the same local Ollama model, SQLite cache, GitHub archive and scheduler as the web mode; it does not start FastAPI or open a browser.
-
-1. Create an application at https://discord.com/developers/applications and create/reset its **Bot Token** under Bot. Keep the token secret. Do not use a normal Discord account token or a webhook.
-2. In Discord, enable Developer Mode, then copy your own Discord User ID from your profile. Make a private server, add the bot using the application's bot installation link (no Administrator permission required), and open a direct message with the bot. Allow DMs from the shared server if necessary. The bot only processes one-to-one DMs from the configured owner; privileged Message Content intent is not needed for bot DMs.
-3. Copy `discord.example.json` to `secrets/discord.json` and fill in `bot_token` and `owner_user_id`. The secrets directory is ignored by Git. Do not commit the completed configuration or send the token in chat.
-4. Stop any running EVA instance. Double-click `START_EVA.bat`. If the private Discord configuration exists, it installs the optional Discord dependency and runs in CMD only. A malformed config fails closed rather than opening the website. The original web mode remains available via `START_WEB.bat`; do not run both frontends simultaneously against the same cache.
-5. On every new Discord process startup, EVA waits for initial memory recovery and generates one short wake-up greeting with the local model, using character preferences, local time and recent dialogue. It sends the generated greeting only to the configured owner. No fixed fallback is sent if generation fails. A successfully delivered greeting is recorded as raw assistant memory and queued for encrypted private sync; blocked DMs are not recorded as delivered greetings. Gateway reconnects do not repeat it. Incoming messages are accepted only from the configured owner in the verified one-to-one DM channel. A five-second history check recovers new messages missed by Gateway events, with in-process message-ID deduplication; messages sent before the process started are not replayed. Startup logs include the bridge mode and discord.py version, and report Gateway reception, history recovery, processing and delivery without printing message text or credentials. If Discord blocks the greeting, open a DM with the bot and check shared-server privacy settings. Send a DM from the configured owner account. Replies are generated locally, cached, and queued for encrypted GitHub sync as usual. Keep the computer awake, connected, and the CMD process running. The Discord transport itself sends messages through Discord's servers; it is not end-to-end encrypted by EVA. Do not send secrets.
-
-The bridge supports text DMs, typing indicators, long reply splitting and owner allowlisting. Autonomous discoveries still run in the existing scheduler; forwarding proactive notifications to Discord, slash commands, attachments and voice are not implemented. The bridge does not log chat text or credentials to CMD.
+The browser uses actual Ollama token streaming via the local NDJSON endpoint. The response appears progressively while the model generates it. Only completed, nonempty model replies are saved as a conversation pair and queued for private GitHub sync. Internal thinking tokens are not displayed. If the browser disconnects, the worker may still complete and save the conversation; check history before resending.
 
 ## Private static character
 
@@ -68,10 +56,10 @@ The private repository visibility and identity are checked before writes. Legacy
 
 ## Raw and cognitive memory
 
-- Raw memory keeps completed user/assistant turns and delivered Discord startup greetings. Existing proactive discovery messages remain recorded in private memory. Raw chat is not discarded when the model chooses not to extract a note.
-- Cognitive memory consists of selected durable notes (explicit preferences, goals, projects, important user-stated events or confirmed decisions), reflections and public-source knowledge. The local model may return an empty note. Extracted notes are tentative, source-linked to the originating chat row IDs, and exact duplicates in the current cache are skipped. Routine startup greetings are archived without a second model extraction.
+- Raw memory keeps completed user/assistant turns. Existing proactive discovery messages remain recorded in private memory. Raw chat is not discarded when the model chooses not to extract a note.
+- Cognitive memory consists of selected durable notes (explicit preferences, goals, projects, important user-stated events or confirmed decisions), reflections and public-source knowledge. The local model may return an empty note. Extracted notes are tentative, source-linked to the originating chat row IDs, and exact duplicates in the current cache are skipped.
 - Retrieval ranks relevant cognitive records before raw dialogue, retaining raw evidence where available. The bounded archive search is keyword-based; old relevant records can still be missed. The model does not change its weights, and extraction can fail or be inaccurate.
-- Both types use the existing encrypted private GitHub archive. Public publication remains restricted to validated public source references. Ordinary Discord replies are recorded on completion of generation, before Discord delivery, so a transport failure may leave a generated reply in memory.
+- Both types use the existing encrypted private GitHub archive. Public publication remains restricted to validated public source references.
 
 ## How it works
 
