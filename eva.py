@@ -32,7 +32,8 @@ TOPICS = {
     "security": "cat:cs.CR",
 }
 DEFAULT = {
-    "model": "qwen3.5:4b", "embedding": "qwen3-embedding:0.6b",
+    "model": "qwen3.5:9b-q4_K_M", "embedding": "qwen3-embedding:0.6b",
+    "context": 4096, "thinking": False,
     "profile": "", "autonomous": False, "interval": 30,
     "curiosity": 35, "threshold": 80, "publish": False,
     "app_id": "", "pem_path": "", "repo": "",
@@ -139,7 +140,9 @@ def llm(s, system, prompt, structured=False):
     request = {"model": s["model"], "stream": False, "keep_alive": "0s",
                "messages": [{"role": "system", "content": system[:1800]},
                             {"role": "user", "content": prompt[:6500]}],
-               "options": {"num_ctx": 8192, "num_predict": 768, "temperature": .4}}
+               "options": {"num_ctx": s["context"], "num_predict": 768, "temperature": .4}}
+    if s["model"].lower().startswith(("qwen3.5", "qwen3:")):
+        request["think"] = bool(s["thinking"]) and not structured
     if structured:
         request["format"] = "json"
     r = httpx.post(OLLAMA + "/api/chat", json=request, timeout=240, trust_env=False)
@@ -363,10 +366,10 @@ def configure(body: dict):
     for k, cap in {"model":120,"embedding":120,"profile":6000,"app_id":40,"pem_path":1000,"repo":180}.items():
         if k in body:
             s[k] = bounded(body[k], cap)
-    for k in ("autonomous", "publish"):
+    for k in ("autonomous", "publish", "thinking"):
         if k in body and isinstance(body[k], bool):
             s[k] = body[k]
-    for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100)):
+    for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192)):
         if k in body:
             try:
                 s[k] = max(lo, min(hi, int(body[k])))
