@@ -8,3 +8,8 @@ data/
 .env.*
 *.sqlite*
 *.db
+
+# Local credentials and backups (never commit)
+/secrets/
+*.pfx
+*.p12
