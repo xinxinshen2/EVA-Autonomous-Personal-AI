@@ -1,11 +1,12 @@
 """GitHub-authoritative append-only memory archive and bounded SQLite cache.
 
 A local pending journal survives offline use. Only an acknowledged remote index
-allows eviction. Single writer, encrypted data, compare-and-swap index commit.
+allows eviction. Single writer, optional application encryption, compare-and-swap index commit.
 """
 import json
 import re
 import heapq
+import zlib
 from contextlib import closing
 
 import private_memory as pm
@@ -81,11 +82,32 @@ def read_object(remote, key, ref):
         buf.extend(raw)
         if len(buf) > pm.MAX_ENCRYPTED:
             raise ValueError("Oversized encrypted object.")
-    return pm.unseal(ref, bytes(buf), key)
+    packed = bytes(buf)
+    if ref.get("version") == 2:
+        if ref.get("codec") != "zlib" or ref.get("size") != len(packed) or ref.get("sha256") != pm.digest(packed):
+            raise ValueError("Unencrypted memory object integrity check failed.")
+        d = zlib.decompressobj()
+        raw = d.decompress(packed, pm.MAX_RAW + 1)
+        if len(raw) > pm.MAX_RAW or not d.eof or d.unused_data or d.unconsumed_tail:
+            raise ValueError("Invalid or oversized compressed memory.")
+        return raw
+    return pm.unseal(ref, packed, key)
 
 
-def write_object(remote, key, raw):
-    ref, cipher = pm.seal(raw, key)
+def write_object(remote, key, raw, *, encrypt=True):
+    if encrypt:
+        ref, cipher = pm.seal(raw, key)
+    else:
+        # Private repository access is still mandatory, even without client-side encryption.
+        remote.check()
+        if len(raw) > pm.MAX_RAW:
+            raise ValueError("Memory exceeds the current snapshot size limit.")
+        cipher = zlib.compress(raw, 6)
+        if len(cipher) > pm.MAX_ENCRYPTED:
+            raise ValueError("Compressed snapshot exceeds the current size limit.")
+        ref = {"version": 2, "codec": "zlib", "sha256": pm.digest(cipher),
+               "size": len(cipher), "chunks": [pm.digest(cipher[i:i+pm.CHUNK])
+               for i in range(0, len(cipher), pm.CHUNK)]}
     for i, h in enumerate(ref["chunks"]):
         path = OBJECTS + h + ".bin"
         part = cipher[i*pm.CHUNK:(i+1)*pm.CHUNK]
@@ -188,7 +210,7 @@ def install_index(c, remote, key, idx, head):
         set_index(c, remote.repo, head, idx)
 
 
-def sync(db, directory, remote, key, mode="auto"):
+def sync(db, directory, remote, key, mode="auto", *, encrypt=True):
     remote.check()
     envelope, head = remote.get(INDEX)
     with closing(db()) as c:
@@ -223,10 +245,12 @@ def sync(db, directory, remote, key, mode="auto"):
         raw_meta = metadata(c)
         meta_hash = pm.digest(raw_meta)
         has_pending = c.execute("SELECT 1 FROM memories WHERE id>? LIMIT 1", (idx["high"],)).fetchone()
+        # An explicit setting change affects subsequent new writes only. If no data changed,
+        # keep existing objects and index intact rather than rewriting the archive.
         if st and not has_pending and meta_hash == idx["meta_hash"]:
             return "unchanged"
         if meta_hash != idx["meta_hash"]:
-            idx["meta_ref"] = write_object(remote, key, raw_meta)
+            idx["meta_ref"] = write_object(remote, key, raw_meta, encrypt=encrypt)
             idx["meta_hash"] = meta_hash
         # Stream pending rows in bounded batches; do not upload previously committed records.
         while True:
@@ -241,11 +265,11 @@ def sync(db, directory, remote, key, mode="auto"):
                     words[term] = words.get(term, 0) + 1
             synopsis = sorted(words, key=lambda t: (-words[t], t))[:MAX_TERMS]
             p = {"first": batch[0]["id"], "last": batch[-1]["id"], "count": len(batch),
-                 "terms": synopsis, "ref": write_object(remote, key, pm.canonical(batch))}
+                 "terms": synopsis, "ref": write_object(remote, key, pm.canonical(batch), encrypt=encrypt)}
             idx["pages"].append(p)
             idx["high"], idx["total"] = p["last"], idx["total"] + len(batch)
         validate_index(idx)
-        ref = write_object(remote, key, pm.canonical(idx))
+        ref = write_object(remote, key, pm.canonical(idx), encrypt=encrypt)
         _, current = remote.get(INDEX)
         if current != head:
             raise ValueError("Cloud index changed during sync; local cache retained.")
