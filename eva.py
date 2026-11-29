@@ -428,6 +428,10 @@ def private_sync_once(mode="auto"):
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
             result = private_memory.sync(db, DATA, remote, key, mode)
+            # Restore encrypted memory first. The seed is only for missing avatars.
+            if mode == "auto" and install_remote_character(remote):
+                result = private_memory.sync(db, DATA, remote, key, "auto")
+                result = "restored"
         finally:
             remote.close()
         STATE.update(sync_status=result, last_sync=time.time())
@@ -526,6 +530,40 @@ def character_avatar():
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def install_character(body, *, only_missing=False):
+    if not isinstance(body, dict) or body.get("version") != 1 or body.get("type") != "eva-character":
+        raise ValueError("Invalid character pack.")
+    identity = body.get("identity", "")
+    if not isinstance(identity, str) or len(identity) > 6000:
+        raise ValueError("Invalid personality.")
+    image = private_memory.avatar_bytes(body.get("avatar"))
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if only_missing and c.execute("SELECT 1 FROM character WHERE id=1").fetchone():
+            return False
+        row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
+        saved = json.loads(row[0]) if row else {}
+        # A bootstrap never overwrites an existing custom personality.
+        if not only_missing or not str(saved.get("identity", "")).strip():
+            saved["identity"] = identity
+        c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(saved),))
+        c.execute("INSERT OR REPLACE INTO character VALUES (1,?)", (image,))
+    return True
+
+
+def install_remote_character(remote):
+    with db() as c:
+        if c.execute("SELECT 1 FROM character WHERE id=1").fetchone():
+            return False
+    remote.check()
+    raw, _ = remote.get("character/bootstrap.json")
+    if raw is None:
+        return False
+    if len(raw) > 3000000:
+        raise ValueError("Remote character pack is too large.")
+    return install_character(json.loads(raw), only_missing=True)
+
+
 @app.post("/api/character/import")
 def character_import(body: dict):
     if STATE["sync_status"] == "waiting for initial sync":
@@ -533,22 +571,10 @@ def character_import(body: dict):
     if not LOCK.acquire(blocking=False):
         raise HTTPException(409, "EVA is busy; retry shortly.")
     try:
-        if body.get("version") != 1 or body.get("type") != "eva-character":
-            raise HTTPException(400, "Invalid character pack.")
-        identity = body.get("identity", "")
-        if not isinstance(identity, str) or len(identity) > 6000:
-            raise HTTPException(400, "Invalid personality.")
         try:
-            image = private_memory.avatar_bytes(body.get("avatar"))
+            install_character(body)
         except (ValueError, OSError, TypeError, SyntaxError):
-            raise HTTPException(400, "Invalid JPEG avatar or size limit exceeded.")
-        with db() as c:
-            row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
-            saved = json.loads(row[0]) if row else {}
-            # Keep all unrelated local settings and sync choices.
-            saved["identity"] = identity
-            c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(saved),))
-            c.execute("INSERT OR REPLACE INTO character VALUES (1,?)", (image,))
+            raise HTTPException(400, "Invalid character pack, personality or JPEG avatar.")
         return {"ok": True, "message": "Private character installed. It will be included in encrypted memory sync."}
     finally:
         LOCK.release()
