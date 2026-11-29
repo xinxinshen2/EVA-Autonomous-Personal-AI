@@ -12,6 +12,14 @@ Local-first autonomous personal AI companion. **V0.2 prototype** combines Qwen, 
 
 EVA currently uses Ollama as its inference engine; no separate model training or paid API is required. The installer and model downloads are skipped on subsequent starts if already present. Setup errors appear in the console; local inference service logs are under the ignored data directory. Windows installation and GPU inference require real-machine verification.
 
+## Private static character
+
+The public source contains only a generic portrait renderer and character importer. A private character pack is a local JSON file with `version: 1`, `type: "eva-character"`, an `identity` string (up to 6000 characters), and `avatar` containing base64 JPEG (up to 2 MiB, 2048 × 2048 pixels). Never commit your private pack to a public repository.
+
+After completing initial memory recovery, open the Private character section, select the JSON file and click Install private character. This replaces the local avatar and identity while retaining chat history and unrelated settings. A successful encrypted private sync includes the image in the memory snapshot. Fresh installations can restore it using the original PEM. A snapshot containing an avatar uses payload schema 2; update older clients before attempting to restore it. Version 1 snapshots without avatars remain readable. The portrait is served only by the local EVA API and is not published by the public source-link publisher.
+
+Keep the initial character pack privately or delete the downloaded copy after verifying backup. It is not itself encrypted; local SQLite also remains unencrypted. Live2D animation and voice are not implemented.
+
 ## Updating on Windows
 
 For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
