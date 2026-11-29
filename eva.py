@@ -1,5 +1,6 @@
 """EVA V0.1 — local-only autonomous personal agent."""
 import json
+import private_memory
 import math
 import os
 import re
@@ -30,6 +31,10 @@ TOPICS = {
     "human-computer interaction": "cat:cs.HC",
     "mathematics": "cat:math.OC",
     "security": "cat:cs.CR",
+    "technology": None,
+    "gaming": None,
+    "space": "cat:astro-ph",
+    "open source": None,
 }
 DEFAULT = {
     "model": "qwen3.5:9b-q4_K_M", "embedding": "qwen3-embedding:0.6b",
@@ -37,10 +42,15 @@ DEFAULT = {
     "profile": "", "autonomous": False, "interval": 30,
     "curiosity": 35, "threshold": 80, "publish": False,
     "app_id": "", "pem_path": "", "repo": "",
+    "private_repo": "", "private_sync": False, "sync_interval": 15,
+    "encryption_pem": "", "identity": "",
 }
 LOCK = threading.Lock()
 STOP = threading.Event()
-STATE = {"activity": "idle", "last_error": "", "last_run": 0}
+STATE = {"activity": "idle", "last_error": "", "last_run": 0,
+         "sync_status": "not synced", "sync_error": "", "last_sync": 0,
+         "sync_busy": False}
+SYNC_LAST_ATTEMPT = 0
 TOKEN = re.compile(r"[\w]+", re.UNICODE)
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?\Z")
 
@@ -88,7 +98,7 @@ def embed(text, s):
         return None
     try:
         r = httpx.post(OLLAMA + "/api/embed",
-                       json={"model": s["embedding"], "input": text[:3000]},
+                       json={"model": s["embedding"], "input": text[:3000], "keep_alive": "0s"},
                        timeout=30, trust_env=False)
         r.raise_for_status()
         v = r.json()["embeddings"][0]
@@ -103,7 +113,7 @@ def remember(kind, body, s, topic="", source=""):
     body = bounded(body, 12000)
     if not body.strip():
         return
-    v = embed(body, s) if kind not in ("assistant", "user") else None
+    v = embed(body, s)
     with db() as c:
         c.execute("""INSERT INTO memories(kind,body,topic,source,created,vector,embed_model)
                   VALUES(?,?,?,?,?,?,?)""",
@@ -148,13 +158,20 @@ def llm(s, system, prompt, structured=False):
     r = httpx.post(OLLAMA + "/api/chat", json=request, timeout=240, trust_env=False)
     r.raise_for_status()
     answer = r.json()["message"]["content"]
-    return json.loads(answer) if structured else answer
+    if structured:
+        obj = json.loads(answer)
+        if not isinstance(obj, dict):
+            raise ValueError("Model returned a non-object JSON response.")
+        return obj
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("Model returned an empty response.")
+    return answer
 
 
 def profile_context(s):
     notes = rows("SELECT kind,body FROM memories WHERE kind IN ('profile_note','reflection') ORDER BY id DESC LIMIT 8")
     prefs = rows("SELECT topic,score FROM preferences ORDER BY score DESC")
-    return ("Explicit profile: " + s["profile"][:1100] +
+    return ("Identity preference: " + s["identity"][:400] + "\nExplicit profile: " + s["profile"][:1100] +
             "\nTentative private notes: " + str(notes)[:1100] +
             "\nExplicit feedback scores: " + str(prefs)[:500])
 
@@ -172,7 +189,9 @@ def topic_choice(s):
     return t if t in TOPICS else "machine learning"
 
 
-def search(topic):
+def search_arxiv(topic):
+    if not TOPICS[topic]:
+        return []
     r = httpx.get("https://export.arxiv.org/api/query", params={
         "search_query": TOPICS[topic], "start": 0, "max_results": 6,
         "sortBy": "submittedDate", "sortOrder": "descending"},
@@ -191,12 +210,60 @@ def search(topic):
     return out
 
 
-def github_token(s):
-    repo = s["repo"]
+HN_QUERIES = {
+    "local AI": "local LLM", "computer vision": "computer vision",
+    "software engineering": "software engineering", "machine learning": "machine learning",
+    "robotics": "robotics", "science": "science", "human-computer interaction": "interface",
+    "mathematics": "mathematics", "security": "security", "technology": "technology",
+    "gaming": "gaming", "space": "space", "open source": "open source",
+}
+
+
+def search_hn(topic):
+    r = httpx.get("https://hn.algolia.com/api/v1/search_by_date",
+                  params={"query": HN_QUERIES[topic], "tags": "story", "hitsPerPage": 8},
+                  timeout=20, follow_redirects=False, trust_env=False)
+    r.raise_for_status()
+    out = []
+    for hit in r.json().get("hits", []):
+        ident = str(hit.get("objectID", ""))
+        title = bounded(hit.get("title"), 300).strip()
+        if not re.fullmatch(r"[0-9]{1,15}", ident) or not title:
+            continue
+        out.append({"id": "hn:" + ident, "title": title,
+                    "summary": "Hacker News discussion metadata only. Points: " +
+                    str(hit.get("points", 0)) + "; comments: " + str(hit.get("num_comments", 0)),
+                    "url": "https://news.ycombinator.com/item?id=" + ident})
+    return out
+
+
+def search(topic):
+    sources = []
+    for provider in (search_arxiv, search_hn):
+        try:
+            sources.append(provider(topic))
+        except (httpx.HTTPError, ValueError, ET.ParseError, TypeError):
+            continue
+    if not sources:
+        raise ValueError("All search providers failed.")
+    return [items[i] for i in range(max(map(len, sources), default=0))
+            for items in sources if i < len(items)]
+
+
+def public_source(ident):
+    if ARXIV_ID.fullmatch(ident):
+        return "https://arxiv.org/abs/" + ident, ident.replace("/", "_")
+    if re.fullmatch(r"hn:[0-9]{1,15}", ident):
+        return "https://news.ycombinator.com/item?id=" + ident[3:], "hn_" + ident[3:]
+    raise ValueError("Invalid public source identifier.")
+
+
+def github_token(s, repo=None):
+    repo = repo or s["repo"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Set owner/repository in Settings.")
-    if repo.split("/")[1].lower() == "eva-autonomous-personal-ai":
-        raise ValueError("Refusing to publish to source repository.")
+    if repo.split("/")[1].lower() not in ("eva-lifelong-memory", "eva-private-memory"):
+        raise ValueError("Refusing access outside the two EVA memory repositories.")
     if not str(s["app_id"]).isdigit():
         raise ValueError("Invalid App ID.")
     key = Path(s["pem_path"]).expanduser()
@@ -206,7 +273,7 @@ def github_token(s):
     signed = jwt.encode({"iat": now-60, "exp": now+540, "iss": str(s["app_id"])},
                         key.read_bytes(), algorithm="RS256")
     headers = {"Authorization": "Bearer " + signed, "Accept": "application/vnd.github+json"}
-    with httpx.Client(timeout=25, headers=headers) as client:
+    with httpx.Client(timeout=25, headers=headers, trust_env=False) as client:
         r = client.get(GH + "/repos/" + repo + "/installation")
         r.raise_for_status()
         installation = r.json()
@@ -224,18 +291,24 @@ def publish_discovery(d, s):
     # content, summaries, user details, or arbitrary paths enter this function.
     import base64
     ident = d["id"]
-    if not ARXIV_ID.fullmatch(ident):
-        raise ValueError("Invalid public source identifier.")
+    source, name = public_source(ident)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Lifelong-Memory", s["repo"], re.I):
+        raise ValueError("Public target must be owner/EVA-Lifelong-Memory.")
     headers = github_token(s)
-    path = "discoveries/" + ident.replace("/", "_") + ".md"
+    path = "discoveries/" + name + ".md"
     url = GH + "/repos/" + s["repo"] + "/contents/" + quote(path, safe="/")
-    body = "# Public research discovery\n\nSource: https://arxiv.org/abs/" + ident + "\n"
-    with httpx.Client(headers=headers, timeout=25) as client:
+    body = "# Public discovery\n\nSource: " + source + "\n"
+    with httpx.Client(headers=headers, timeout=25, trust_env=False) as client:
+        meta = client.get(GH + "/repos/" + s["repo"])
+        meta.raise_for_status()
+        if meta.json().get("visibility") != "public" or meta.json().get("private") is not False:
+            raise ValueError("Public publisher requires an explicitly Public repository.")
         old = client.get(url)
         if old.status_code == 200:
             # Do not overwrite files owned by other writers.
             existing = old.json().get("content", "")
-            if base64.b64decode(existing).decode("utf-8") != body:
+            prior = base64.b64decode(existing).decode("utf-8")
+            if prior not in (body, "# Public research discovery\n\nSource: " + source + "\n"):
                 raise ValueError("Existing publication differs; refusing overwrite.")
         else:
             if old.status_code != 404:
@@ -305,10 +378,42 @@ def start_explore():
     return True
 
 
+def private_sync_once(mode="auto"):
+    global SYNC_LAST_ATTEMPT
+    if not LOCK.acquire(blocking=False):
+        return False
+    SYNC_LAST_ATTEMPT = time.time()
+    STATE.update(sync_busy=True, sync_status="syncing", sync_error="")
+    try:
+        s = settings()
+        if not s["private_sync"]:
+            raise ValueError("Enable private memory sync first.")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
+            raise ValueError("Set your private repository.")
+        key = private_memory.key_from_pem(s["encryption_pem"] or s["pem_path"])
+        remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
+        try:
+            result = private_memory.sync(db, DATA, remote, key, mode)
+        finally:
+            remote.close()
+        STATE.update(sync_status=result, last_sync=time.time())
+    except ValueError as e:
+        STATE.update(sync_status="failed", sync_error=str(e)[:250])
+    except Exception as e:
+        STATE.update(sync_status="failed", sync_error=type(e).__name__ + ": check connection, key and repository.")
+    finally:
+        STATE["sync_busy"] = False
+        LOCK.release()
+    return True
+
+
 def scheduler():
     while not STOP.wait(5):
         try:
             s = settings()
+            if s["private_sync"] and time.time()-SYNC_LAST_ATTEMPT >= s["sync_interval"]*60:
+                private_sync_once()
+                s = settings()
             if s["autonomous"] and time.time()-STATE["last_run"] >= s["interval"]*60:
                 start_explore()
         except Exception:
@@ -363,13 +468,13 @@ def state():
 @app.post("/api/settings")
 def configure(body: dict):
     s = settings()
-    for k, cap in {"model":120,"embedding":120,"profile":6000,"app_id":40,"pem_path":1000,"repo":180}.items():
+    for k, cap in {"model":120,"embedding":120,"profile":6000,"identity":6000,"app_id":40,"pem_path":1000,"repo":180,"private_repo":180,"encryption_pem":1000}.items():
         if k in body:
             s[k] = bounded(body[k], cap)
-    for k in ("autonomous", "publish", "thinking"):
+    for k in ("autonomous", "publish", "thinking", "private_sync"):
         if k in body and isinstance(body[k], bool):
             s[k] = body[k]
-    for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192)):
+    for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192),("sync_interval",5,1440)):
         if k in body:
             try:
                 s[k] = max(lo, min(hi, int(body[k])))
@@ -377,6 +482,10 @@ def configure(body: dict):
                 raise HTTPException(400, "Invalid numeric setting")
     if not s["model"].strip():
         raise HTTPException(400, "Model required")
+    if STATE["sync_busy"]:
+        raise HTTPException(409, "Memory sync is running; try again after it finishes.")
+    if s["private_sync"] and not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
+        raise HTTPException(400, "Set the private memory repository before enabling sync.")
     save_settings(s)
     return {"ok": True}
 
@@ -424,6 +533,8 @@ def chat(body: dict):
 
 @app.post("/api/feedback")
 def feedback(body: dict):
+    if STATE["sync_busy"]:
+        raise HTTPException(409, "Memory sync is running; try again after it finishes.")
     ident, value = body.get("id"), body.get("value")
     if value not in (-1, 1) or isinstance(value, bool):
         raise HTTPException(400, "Invalid feedback")
@@ -436,6 +547,40 @@ def feedback(body: dict):
         c.execute("""INSERT INTO preferences VALUES(?,?) ON CONFLICT(topic)
                      DO UPDATE SET score=score+excluded.score""", (d["topic"], delta))
     return {"ok": True}
+
+
+@app.post("/api/private/test")
+def test_private(body: dict):
+    try:
+        s = settings()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
+            raise ValueError("Set the private memory repository.")
+        key = private_memory.key_from_pem(s["encryption_pem"] or s["pem_path"])
+        remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
+        try:
+            remote.check()
+            raw, _ = remote.read_snapshot(key)
+            if raw is not None:
+                private_memory.validate(raw)
+        finally:
+            remote.close()
+        return {"ok": True, "message": "Private repository, encryption key and App access verified. " +
+                ("Existing snapshot is readable." if raw is not None else "No existing snapshot.") +
+                " No write attempted."}
+    except Exception as e:
+        raise HTTPException(400, "Private connection failed (" + type(e).__name__ + "). Check repository, permissions and original encryption key.")
+
+
+@app.post("/api/private/sync")
+def run_private_sync(body: dict):
+    mode = "restore" if body.get("restore") is True else "auto"
+    if mode == "restore" and body.get("confirm") != "RESTORE":
+        raise HTTPException(400, "Explicit restore confirmation required.")
+    if not private_sync_once(mode):
+        raise HTTPException(409, "EVA is busy")
+    if STATE["sync_status"] == "failed":
+        raise HTTPException(400, STATE["sync_error"])
+    return {"ok": True, "message": STATE["sync_status"]}
 
 
 @app.post("/api/github/test")
