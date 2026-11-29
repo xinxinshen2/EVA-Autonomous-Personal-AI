@@ -1,4 +1,7 @@
 import json
+import base64
+import io
+from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
@@ -141,6 +144,31 @@ class PrivateMemoryTests(unittest.TestCase):
         self.assertEqual(eva.public_source("hn:123")[0], "https://news.ycombinator.com/item?id=123")
         with self.assertRaises(ValueError):
             eva.public_source("https://example.org/private")
+
+    def test_character_import_and_encrypted_restore(self):
+        image = io.BytesIO()
+        Image.new("RGB", (24, 32), (120, 210, 230)).save(image, format="JPEG")
+        raw = image.getvalue()
+        avatar = base64.b64encode(raw).decode("ascii")
+        eva.save_settings(eva.settings() | {"embedding": ""})
+        eva.remember("user", "preserve this chat", eva.settings())
+        eva.character_import({"version": 1, "type": "eva-character",
+                              "identity": "private personality", "avatar": avatar})
+        with eva.db() as db:
+            snapshot = pm.snapshot(db)
+        self.assertEqual(pm.validate(snapshot)["version"], 2)
+        manifest, encrypted = pm.seal(snapshot, self.key)
+        self.assertEqual(pm.unseal(manifest, encrypted, self.key), snapshot)
+        self.assertEqual(self.sync(), "uploaded")
+        self.switch("b")
+        self.assertEqual(self.sync(), "restored")
+        self.assertEqual(eva.settings()["identity"], "private personality")
+        self.assertEqual(eva.character_avatar().body, raw)
+        self.assertEqual(eva.rows("SELECT body FROM memories")[0]["body"], "preserve this chat")
+
+    def test_avatar_validation(self):
+        with self.assertRaises((ValueError, OSError)):
+            pm.avatar_bytes(base64.b64encode(b"not an image").decode("ascii"))
 
     def test_defaults(self):
         s = eva.settings()
