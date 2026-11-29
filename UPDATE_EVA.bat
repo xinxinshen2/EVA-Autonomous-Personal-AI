@@ -49,6 +49,8 @@ if errorlevel 1 goto fail
 if not exist "secrets" mkdir "secrets"
 echo.
 echo Update complete. Local memories and keys were not intentionally modified.
+echo Installed source commit:
+git log -1 --oneline
 echo Start EVA using START_EVA.bat.
 pause
 exit /b 0
