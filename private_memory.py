@@ -5,6 +5,8 @@ A GitHub App PEM is also the encryption key: retain it offline even after rotati
 """
 import base64
 import hashlib
+import io
+from PIL import Image
 import json
 import os
 import re
@@ -84,6 +86,22 @@ def unseal(manifest, packed, key):
     return raw
 
 
+MAX_AVATAR = 2 * 1024 * 1024
+
+
+def avatar_bytes(value):
+    if not isinstance(value, str) or len(value) > 4 * ((MAX_AVATAR + 2) // 3):
+        raise ValueError("Avatar is too large or invalid.")
+    raw = base64.b64decode(value, validate=True)
+    if not raw or len(raw) > MAX_AVATAR:
+        raise ValueError("Avatar is too large or empty.")
+    with Image.open(io.BytesIO(raw)) as img:
+        if img.format != "JPEG" or not (1 <= img.width <= 2048 and 1 <= img.height <= 2048):
+            raise ValueError("Avatar must be a JPEG of at most 2048 by 2048 pixels.")
+        img.verify()
+    return raw
+
+
 def snapshot(c):
     row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
     local = json.loads(row[0]) if row else {}
@@ -91,13 +109,21 @@ def snapshot(c):
     for table, cols in TABLES.items():
         value[table] = [dict(r) for r in c.execute(
             "SELECT " + ",".join(cols) + " FROM " + table + " ORDER BY " + cols[0])]
+    avatar = c.execute("SELECT image FROM character WHERE id=1").fetchone()
+    if avatar:
+        value["version"] = 2
+        value["avatar"] = base64.b64encode(avatar[0]).decode("ascii")
     return canonical(value)
 
 
 def validate(raw):
     obj = json.loads(raw)
-    if not isinstance(obj, dict) or obj.get("version") != 1:
+    if not isinstance(obj, dict) or obj.get("version") not in (1, 2):
         raise ValueError("Unsupported snapshot schema.")
+    if obj["version"] == 2:
+        avatar_bytes(obj.get("avatar"))
+    elif "avatar" in obj:
+        raise ValueError("Avatar requires snapshot schema 2.")
     for name in ("profile", "identity"):
         if not isinstance(obj.get(name), str) or len(obj[name]) > 6000:
             raise ValueError("Invalid profile or identity.")
@@ -126,7 +152,7 @@ def validate(raw):
 
 def empty(raw):
     v = validate(raw)
-    return not any(v[k] for k in ("profile", "identity", *TABLES))
+    return not v.get("avatar") and not any(v[k] for k in ("profile", "identity", *TABLES))
 
 
 def apply(c, raw, expected, directory):
@@ -145,6 +171,9 @@ def apply(c, raw, expected, directory):
                           ",".join("?" for _ in cols) + ")", [[r[k] for k in cols] for r in obj[table]])
         row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
         s = json.loads(row[0]) if row else {}
+        c.execute("DELETE FROM character")
+        if obj.get("avatar"):
+            c.execute("INSERT INTO character VALUES (1,?)", (avatar_bytes(obj["avatar"]),))
         # Never restore credentials, publication switches or model configuration.
         s.update(profile=obj["profile"], identity=obj["identity"])
         c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(s),))
