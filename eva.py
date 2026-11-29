@@ -1,6 +1,8 @@
 """EVA V0.2 — local-first autonomous personal agent."""
 import json
 import private_memory
+import cloud_memory
+from contextlib import closing
 import math
 import os
 import re
@@ -57,6 +59,9 @@ STATE = {"activity": "idle", "last_error": "", "last_run": 0,
          "sync_busy": False}
 SYNC_LAST_ATTEMPT = 0
 REINDEX_LAST_ATTEMPT = 0
+SYNC_REQUESTED = threading.Event()
+SYNC_RETRY_SECONDS = 30
+
 TOKEN = re.compile(r"[\w]+", re.UNICODE)
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?\Z")
 
@@ -76,6 +81,7 @@ def db():
         published INTEGER DEFAULT 0, created REAL)""")
     c.execute("CREATE TABLE IF NOT EXISTS preferences (topic TEXT PRIMARY KEY, score INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS character (id INTEGER PRIMARY KEY CHECK(id=1), image BLOB NOT NULL)")
+    cloud_memory.init(c)
     c.commit()
     return c
 
@@ -104,9 +110,14 @@ def settings():
     return s
 
 
+def request_sync():
+    SYNC_REQUESTED.set()
+
+
 def save_settings(s):
     with db() as c:
         c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(s),))
+    request_sync()
 
 
 def rows(sql, args=()):
@@ -144,6 +155,7 @@ def remember(kind, body, s, topic="", source=""):
                   VALUES(?,?,?,?,?,?,?)""",
                   (kind, body, topic, source, time.time(), json.dumps(v) if v else None,
                    s["embedding"] if v else None))
+    request_sync()
 
 
 def cosine(a, b):
@@ -154,21 +166,39 @@ def cosine(a, b):
 
 
 def retrieve(query, s, limit=5):
-    q = set(TOKEN.findall(query.lower()))
+    q = cloud_memory.terms(query)
     v = embed(query, s)
-    candidates = rows("""SELECT kind,body,source,vector,embed_model FROM memories
-                         ORDER BY id DESC""")
     scored = []
-    for m in candidates:
-        words = set(TOKEN.findall(m["body"].lower()))
-        lexical = len(q & words) / max(1, len(q))
+
+    def consider(m):
+        lexical = len(q & cloud_memory.terms(m["body"])) / max(1, len(q))
         semantic = cosine(v, json.loads(m["vector"])) if (
-            v and m["vector"] and m["embed_model"] == s["embedding"]) else 0
+            v and m.get("vector") and m.get("embed_model") == s["embedding"]) else 0
         score = max(lexical, semantic)
         if score > .12:
-            scored.append((score, m))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return "\n".join(m["kind"] + ": " + m["body"][:400] for _, m in scored[:limit])[:2000]
+            scored.append((score, m["kind"], m["body"][:400]))
+            scored.sort(key=lambda item: item[0], reverse=True)
+            del scored[limit:]
+
+    with closing(db()) as c:
+        for row in c.execute("""SELECT kind,body,source,vector,embed_model FROM memories
+                                ORDER BY id DESC LIMIT 1500"""):
+            consider(dict(row))
+        st = c.execute("SELECT repo FROM cloud_state WHERE id=1").fetchone()
+    # The remote is consulted only for relevant archived pages when the hot cache
+    # does not already supply enough matches, or when historical recall is requested.
+    historical = any(t in query.lower() for t in ("以前", "之前", "曾经", "上次", "remember", "previous", "last time", "old"))
+    if (s["private_sync"] and st and st["repo"] == s["private_repo"].lower()
+            and (len(scored) < limit or historical)):
+        try:
+            for m in cloud_memory.archive_candidates(
+                    db, query,
+                    lambda: private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"])),
+                    lambda: private_memory.key_from_pem(resolve_pem(s["encryption_pem"] or s["pem_path"]))):
+                consider(m)
+        except Exception:
+            STATE["last_error"] = "Archived memory temporarily unavailable; using local cache."
+    return "\n".join(kind + ": " + body for _, kind, body in scored)[:2000]
 
 
 def llm(s, system, prompt, structured=False):
@@ -350,6 +380,7 @@ def publish_discovery(d, s):
             r.raise_for_status()
     with db() as c:
         c.execute("UPDATE discoveries SET published=1 WHERE id=?", (ident,))
+    request_sync()
 
 
 def consolidate(s):
@@ -364,6 +395,13 @@ def explore():
     s = settings()
     STATE.update(activity="choosing topic", last_error="")
     try:
+        if s["publish"]:
+            pending = rows("SELECT id FROM discoveries WHERE published=0 ORDER BY created LIMIT 1")
+            if pending:
+                try:
+                    publish_discovery(pending[0], s)
+                except Exception:
+                    STATE["last_error"] = "Public publication pending; will retry."
         topic = topic_choice(s)
         STATE["activity"] = "searching " + topic
         for d in search(topic):
@@ -386,7 +424,7 @@ def explore():
             if score >= s["threshold"] and msg.strip():
                 remember("assistant", "[Proactive discovery] " + msg + "\nSource: " + d["url"], s)
             current = settings()
-            if s["publish"] and current["publish"] and current["repo"] == s["repo"] and score >= s["threshold"]:
+            if s["publish"] and current["publish"] and current["repo"] == s["repo"]:
                 STATE["activity"] = "publishing public source"
                 publish_discovery(d, current)
             break
@@ -427,17 +465,20 @@ def private_sync_once(mode="auto"):
         key = private_memory.key_from_pem(resolve_pem(s["encryption_pem"] or s["pem_path"]))
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
-            result = private_memory.sync(db, DATA, remote, key, mode)
+            result = cloud_memory.sync(db, DATA, remote, key, mode)
             # Restore encrypted memory first. The seed is only for missing avatars.
             if mode == "auto" and install_remote_character(remote):
-                result = private_memory.sync(db, DATA, remote, key, "auto")
+                result = cloud_memory.sync(db, DATA, remote, key, "auto")
                 result = "restored"
         finally:
             remote.close()
+        SYNC_REQUESTED.clear()
         STATE.update(sync_status=result, last_sync=time.time())
     except ValueError as e:
+        SYNC_REQUESTED.set()
         STATE.update(sync_status="failed", sync_error=str(e)[:250])
     except Exception as e:
+        SYNC_REQUESTED.set()
         STATE.update(sync_status="failed", sync_error=type(e).__name__ + ": check connection, key and repository.")
     finally:
         STATE["sync_busy"] = False
@@ -475,7 +516,9 @@ def scheduler():
     while not STOP.is_set():
         try:
             s = settings()
-            if s["private_sync"] and time.time()-SYNC_LAST_ATTEMPT >= s["sync_interval"]*60:
+            elapsed = time.time()-SYNC_LAST_ATTEMPT
+            if s["private_sync"] and (elapsed >= s["sync_interval"]*60 or
+                    (SYNC_REQUESTED.is_set() and (STATE["sync_status"] != "failed" or elapsed >= SYNC_RETRY_SECONDS))):
                 private_sync_once()
                 s = settings()
             if s["autonomous"] and time.time()-STATE["last_run"] >= s["interval"]*60:
@@ -491,6 +534,7 @@ def scheduler():
 async def lifespan(app):
     db().close()
     STOP.clear()
+    SYNC_REQUESTED.set()
     if settings()["private_sync"]:
         STATE["sync_status"] = "waiting for initial sync"
     thread = threading.Thread(target=scheduler, daemon=True)
@@ -498,6 +542,7 @@ async def lifespan(app):
     yield
     STOP.set()
     thread.join(timeout=6)
+    # A pending journal remains on SSD even if shutdown cannot finish a network request.
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -548,6 +593,7 @@ def install_character(body, *, only_missing=False):
             saved["identity"] = identity
         c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(saved),))
         c.execute("INSERT OR REPLACE INTO character VALUES (1,?)", (image,))
+    request_sync()
     return True
 
 
@@ -589,7 +635,8 @@ def state():
         d["notify"] = d["score"] >= s["threshold"]
     with db() as c:
         avatar = c.execute("SELECT image FROM character WHERE id=1").fetchone()
-    return {"settings": s, "status": STATE.copy(), "discoveries": discoveries,
+        memory_stats = cloud_memory.status(c)
+    return {"memory": memory_stats, "settings": s, "status": STATE.copy(), "discoveries": discoveries,
             "character": {"avatar": private_memory.digest(avatar[0]) if avatar else None},
             "index_count": rows("SELECT COUNT(*) AS n FROM memories WHERE vector IS NOT NULL AND embed_model=?", (s["embedding"],))[0]["n"],
             "chat": list(reversed(rows("SELECT kind,body FROM memories WHERE kind IN ('user','assistant') ORDER BY id DESC LIMIT 30"))),
@@ -657,8 +704,14 @@ def chat(body: dict):
                      "Stay honest, respect the user\'s choices and real-world relationships; do not invent emotions or experiences.",
                      profile_context(s)[:1800] + "\nRelevant memory: " + memory[:1200]
                      + "\nRecent dialogue: " + str(history)[-1000:] + "\nUser: " + msg[:2200])
-        remember("user", msg, s)
-        remember("assistant", answer, s)
+        vectors = [embed(text, s) for text in (msg, answer)]
+        with db() as conn:
+            for kind, text, vec in zip(("user", "assistant"), (msg, answer), vectors):
+                conn.execute("""INSERT INTO memories(kind,body,topic,source,created,vector,embed_model)
+                                VALUES(?,?,?,?,?,?,?)""",
+                             (kind, bounded(text, 12000), "", "", time.time(),
+                              json.dumps(vec) if vec else None, s["embedding"] if vec else None))
+        request_sync()
         try:
             note = llm(s, "Extract only explicitly stated durable user preferences from this message. "
                        'Do not infer sensitive traits. Return JSON {"note":""} if none.', msg[:2000], True)
@@ -666,7 +719,8 @@ def chat(body: dict):
                 remember("profile_note", note["note"][:500], s)
         except Exception:
             pass
-        return {"answer": answer}
+        request_sync()
+        return {"answer": answer, "memory": "cached; cloud sync queued" if s["private_sync"] else "cached locally; cloud sync disabled"}
     except Exception:
         raise HTTPException(503, "Local model unavailable or response invalid; check Ollama and model name")
     finally:
@@ -692,6 +746,7 @@ def feedback(body: dict):
             c.execute("UPDATE discoveries SET feedback=? WHERE id=?", (value, ident))
             c.execute("""INSERT INTO preferences VALUES(?,?) ON CONFLICT(topic)
                          DO UPDATE SET score=score+excluded.score""", (d["topic"], delta))
+        request_sync()
         return {"ok": True}
 
     finally:
@@ -707,9 +762,14 @@ def test_private(body: dict):
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
             remote.check()
-            raw, _ = remote.read_snapshot(key)
-            if raw is not None:
-                private_memory.validate(raw)
+            envelope, _ = remote.get(cloud_memory.INDEX)
+            if envelope is not None:
+                cloud_memory.validate_index(json.loads(cloud_memory.read_object(remote, key, json.loads(envelope))))
+                raw = envelope
+            else:
+                raw, _ = remote.read_snapshot(key)
+                if raw is not None:
+                    private_memory.validate(raw)
         finally:
             remote.close()
         return {"ok": True, "message": "Private repository, encryption key and App access verified. " +
