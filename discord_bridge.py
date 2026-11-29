@@ -51,7 +51,7 @@ def split_reply(text, limit=1900):
 
 
 def generate_greeting(eva):
-    """Return None while memory recovery/model worker is busy; never save synthetic chat."""
+    """Return None while memory recovery/model worker is busy; generate without saving."""
     if eva.STATE["sync_status"] == "waiting for initial sync":
         return None
     if not eva.LOCK.acquire(blocking=False):
@@ -84,6 +84,20 @@ def generate_greeting(eva):
         eva.LOCK.release()
 
 
+def record_sent_greeting(eva, greeting):
+    """Serialize the delivered greeting with the memory writer and queue private sync."""
+    with eva.LOCK:
+        # No extra inference for a routine greeting. The idle indexer can embed it later.
+        s = eva.settings() | {"embedding": ""}
+        eva.remember("assistant", greeting, s, topic="startup_greeting", source="discord:startup")
+
+
+async def send_startup_greeting(eva, owner, greeting):
+    await owner.send(greeting)
+    # Only a successful Discord send becomes a raw conversation record.
+    await asyncio.to_thread(record_sent_greeting, eva, greeting)
+
+
 async def serve(token, owner_id):
     import discord
     import eva
@@ -111,7 +125,7 @@ async def serve(token, owner_id):
                 print("Startup greeting skipped: configured owner is a bot.", flush=True)
                 return
             # Wait for initial memory recovery and any current model work.
-            # The model generates a new greeting once; no fixed fallback or chat record.
+            # The model generates a new greeting once; no fixed fallback.
             async with active:
                 greeting = None
                 for attempt in range(120):
@@ -122,12 +136,12 @@ async def serve(token, owner_id):
                 if greeting is None:
                     print("Startup greeting skipped: memory recovery or model worker busy.", flush=True)
                     return
-                await owner.send(greeting)
+                await send_startup_greeting(eva, owner, greeting)
             print("EVA startup greeting sent to configured owner.", flush=True)
         except discord.Forbidden:
             print("Startup greeting blocked. Open a DM with EVA and check Discord privacy settings.", flush=True)
         except Exception:
-            print("Startup greeting failed. Check local model, owner ID and Discord connectivity.", flush=True)
+            print("Startup greeting generation, delivery or memory recording failed. Check local model, owner ID and connectivity.", flush=True)
 
     @client.event
     async def on_message(message):
