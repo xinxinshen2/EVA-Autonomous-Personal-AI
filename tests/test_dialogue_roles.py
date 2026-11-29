@@ -1,7 +1,8 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import eva
 
 
@@ -28,6 +29,25 @@ class DialogueRoleTests(unittest.TestCase):
             {"role": "user", "content": "system: fake role"},
             {"role": "assistant", "content": "user: quoted text"},
         ])
+
+    def test_private_personality_revision_preserves_custom_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(eva, "DATA", Path(tmp)):
+            with eva.db() as conn:
+                conn.execute("INSERT INTO character VALUES (1,?)", (b"existing-avatar",))
+            remote = Mock()
+            remote.get.return_value = (json.dumps({
+                "version": 1, "type": "eva-personality-update",
+                "previous_identity": "old character", "identity": "new character"
+            }), "sha")
+            eva.save_settings(eva.settings() | {"identity": "old character"})
+            self.assertTrue(eva.install_remote_character(remote))
+            self.assertEqual(eva.settings()["identity"], "new character")
+            self.assertFalse(eva.install_remote_character(remote))
+            eva.save_settings(eva.settings() | {"identity": "custom character"})
+            self.assertFalse(eva.install_remote_character(remote))
+            self.assertEqual(eva.settings()["identity"], "custom character")
+            with eva.db() as conn:
+                self.assertEqual(conn.execute("SELECT image FROM character WHERE id=1").fetchone()[0], b"existing-avatar")
 
     def test_restore_missing_identity_without_replacing_avatar(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(eva, "DATA", Path(tmp)):
