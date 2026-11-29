@@ -504,6 +504,37 @@ def start_explore():
     return True
 
 
+def recover_missing_character():
+    """Read-only private character recovery; never enable or overwrite cloud memory."""
+    if str(settings().get("identity") or "").strip():
+        return True
+    if not LOCK.acquire(blocking=False):
+        return False
+    try:
+        s = settings()
+        if str(s.get("identity") or "").strip():
+            return True
+        if not resolve_pem(s["pem_path"]).is_file():
+            print("EVA character recovery: GitHub App PEM missing. Check secrets/eva-private-key.pem or configured PEM path.", flush=True)
+            return False
+        remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
+        try:
+            install_remote_character(remote)
+        finally:
+            remote.close()
+        loaded = bool(str(settings().get("identity") or "").strip())
+        print("EVA character recovery: " + ("personality loaded from private repository." if loaded else "no private personality found."), flush=True)
+        return loaded
+    except Exception as exc:
+        # Do not disclose credentials, personality content, URLs or response bodies.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        print("EVA character recovery failed: " + type(exc).__name__ +
+              (" HTTP " + str(status) if status is not None else "") + ".", flush=True)
+        return False
+    finally:
+        LOCK.release()
+
+
 def private_sync_once(mode="auto"):
     global SYNC_LAST_ATTEMPT
     if not LOCK.acquire(blocking=False):
@@ -589,8 +620,21 @@ async def lifespan(app):
     db().close()
     STOP.clear()
     SYNC_REQUESTED.set()
-    if settings()["private_sync"]:
+    s = settings()
+    print("EVA startup: private memory sync " + ("enabled" if s["private_sync"] else "disabled") +
+          "; GitHub App PEM " + ("found" if resolve_pem(s["pem_path"]).is_file() else "missing") + ".", flush=True)
+    if s["private_sync"]:
         STATE["sync_status"] = "waiting for initial sync"
+        # Attempt archive recovery first to preserve the normal conflict checks.
+        await asyncio.to_thread(private_sync_once)
+        print("EVA startup: private memory sync " + str(STATE["sync_status"]) + ".", flush=True)
+        if STATE["sync_status"] == "failed":
+            print("EVA startup: private memory sync error: " + STATE["sync_error"][:250], flush=True)
+    if not str(settings().get("identity") or "").strip():
+        # Missing character recovery is independent of memory upload or conflict.
+        await asyncio.to_thread(recover_missing_character)
+    print("EVA startup: character identity " +
+          ("loaded" if str(settings().get("identity") or "").strip() else "missing") + ".", flush=True)
     thread = threading.Thread(target=scheduler, daemon=True)
     thread.start()
     yield
@@ -675,11 +719,12 @@ def install_remote_character(remote):
                 or not isinstance(patch.get("identity"), str)
                 or not patch["identity"].strip() or len(patch["identity"]) > 6000):
             raise ValueError("Invalid private personality revision.")
-        if current_identity == patch["previous_identity"] and current_identity != patch["identity"]:
+        if (not current_identity.strip() or current_identity == patch["previous_identity"]) and current_identity != patch["identity"]:
             with db() as c:
                 row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
                 saved = json.loads(row[0]) if row else {}
-                if str(saved.get("identity") or "") == patch["previous_identity"]:
+                stored_identity = str(saved.get("identity") or "")
+                if not stored_identity.strip() or stored_identity == patch["previous_identity"]:
                     saved["identity"] = patch["identity"]
                     c.execute("INSERT OR REPLACE INTO settings VALUES (1,?)", (json.dumps(saved),))
                     changed = True
