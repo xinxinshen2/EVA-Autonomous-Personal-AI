@@ -14,13 +14,17 @@ Local-first autonomous personal AI companion. **V0.2 prototype** combines Qwen, 
 3. Download or clone this repository. Double-click `START_EVA.bat`, then open http://127.0.0.1:8765.
 4. In Settings, choose your model, personality and interests. Save and run Explore now to try the agent. Enable autonomy only after testing.
 
+## Updating on Windows
+
+For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
+
 ## GitHub setup (optional)
 
 Create one GitHub App with Contents: read and write; install it on **only** these memory repositories:
 - `owner/EVA-Lifelong-Memory` (Public): public source links.
 - `owner/EVA-Private-Memory` (Private): encrypted memory snapshots.
 
-Never authorize the source repository for EVA's memory App. Keep the PEM outside all repositories. Enter the App ID, absolute PEM path and repository names in Settings. Do not send the PEM to a chatbot or put it in a repository. Test private access with automatic sync disabled, then enable private sync and save. The default interval is 15 minutes; Sync now is also available. Public publication is separately disabled by default.
+Never authorize the source repository for EVA's memory App. Keep the PEM locally, preferably outside the source checkout. For convenience, EVA also supports the ignored local directory `secrets/`: place the file at `secrets/eva-private-key.pem` (the default relative path). Enter the App ID and repository names in Settings. Do not send the PEM to a chatbot, force-add it to Git, or upload it. `.gitignore` is a safeguard, not a security boundary. Test private access with automatic sync disabled, then enable private sync and save. The default interval is 15 minutes; Sync now is also available. Public publication is separately disabled by default.
 
 ### Moving to another computer
 
