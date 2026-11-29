@@ -129,6 +129,38 @@ class CloudMemoryTests(unittest.TestCase):
             after = c.execute("SELECT meta_ref FROM cloud_state").fetchone()[0]
         self.assertEqual(before, after)
 
+    def test_optional_encryption_mixed_archive(self):
+        self.add("encrypted first message")
+        self.sync()
+        first_index = json.loads(self.remote.files[cm.INDEX][0])
+        self.assertEqual(first_index["version"], 1)
+        self.assertEqual(cm.sync(eva.db, eva.DATA, self.remote, self.key, encrypt=False), "unchanged")
+        self.add("compressed second message")
+        self.assertEqual(cm.sync(eva.db, eva.DATA, self.remote, self.key, encrypt=False), "uploaded")
+        ref = json.loads(self.remote.files[cm.INDEX][0])
+        self.assertEqual(ref["version"], 2)
+        idx = json.loads(cm.read_object(self.remote, self.key, ref))
+        self.assertEqual([p["ref"]["version"] for p in idx["pages"]], [1, 2])
+        self.assertEqual(idx["meta_ref"]["version"], 1)
+        self.assertEqual(cm.page_records(self.remote, self.key, idx["pages"][1])[0]["body"],
+                         "compressed second message")
+        self.add("encrypted third message")
+        self.sync()
+        ref = json.loads(self.remote.files[cm.INDEX][0])
+        self.assertEqual(ref["version"], 1)
+        idx = json.loads(cm.read_object(self.remote, self.key, ref))
+        self.assertEqual([p["ref"]["version"] for p in idx["pages"]], [1, 2, 1])
+        eva.DATA = Path(self.tmp.name) / "mixed-restore"
+        self.assertEqual(self.sync(), "restored")
+        self.assertEqual([r["body"] for r in eva.rows("SELECT body FROM memories ORDER BY id")],
+                         ["encrypted first message", "compressed second message", "encrypted third message"])
+
+    def test_unencrypted_object_integrity(self):
+        ref = cm.write_object(self.remote, self.key, b"test data", encrypt=False)
+        self.assertEqual(cm.read_object(self.remote, None, ref), b"test data")
+        with self.assertRaises(ValueError):
+            cm.read_object(self.remote, None, ref | {"size": ref["size"] + 1})
+
     def test_chinese_keyword_matching(self):
         self.assertIn("机器人", "机器人的马达")
         self.assertTrue(cm.terms("机器人") & cm.terms("我喜欢机器人的马达"))
