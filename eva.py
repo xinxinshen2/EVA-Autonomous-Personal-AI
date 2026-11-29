@@ -53,7 +53,7 @@ DEFAULT = {
     "app_id": OWNER_APP_ID, "pem_path": "secrets/eva-private-key.pem",
     "repo": OWNER_PUBLIC_REPO,
     "private_repo": OWNER_PRIVATE_REPO, "private_sync": False, "sync_interval": 15,
-    "encryption_pem": "", "identity": "", "encrypt_cloud_memory": True,
+    "encryption_pem": "", "identity": "", "encrypt_cloud_memory": False,
 }
 LOCK = threading.Lock()
 STOP = threading.Event()
@@ -391,13 +391,19 @@ def github_token(s, repo=None):
     headers = {"Authorization": "Bearer " + signed, "Accept": "application/vnd.github+json"}
     with httpx.Client(timeout=25, headers=headers, trust_env=False) as client:
         r = client.get(GH + "/repos/" + repo + "/installation")
-        r.raise_for_status()
+        if r.status_code == 404:
+            raise ValueError("GitHub App installation lookup: HTTP 404. Check App ID and install that App on the target memory repository (Settings > Applications > Installed GitHub Apps).")
+        if r.status_code == 401:
+            raise ValueError("GitHub App authentication: HTTP 401. Check App ID, matching PEM and computer clock.")
+        if not r.is_success:
+            raise ValueError("GitHub App installation lookup: HTTP " + str(r.status_code) + ". Check installation access.")
         installation = r.json()
         if installation.get("permissions", {}).get("contents") != "write":
             raise ValueError("App requires Contents: read and write.")
         r = client.post(GH + "/app/installations/" + str(installation["id"]) + "/access_tokens",
                         json={"repositories": [repo.split("/")[1]], "permissions": {"contents": "write"}})
-        r.raise_for_status()
+        if not r.is_success:
+            raise ValueError("GitHub App installation token request: HTTP " + str(r.status_code) + ". Check repository selection and Contents read/write permission.")
         token = r.json()["token"]
     return {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
 
@@ -528,7 +534,8 @@ def recover_missing_character():
     except Exception as exc:
         # Do not disclose credentials, personality content, URLs or response bodies.
         status = getattr(getattr(exc, "response", None), "status_code", None)
-        print("EVA character recovery failed: " + type(exc).__name__ +
+        detail = str(exc)[:250] if isinstance(exc, ValueError) else type(exc).__name__
+        print("EVA character recovery failed: " + detail +
               (" HTTP " + str(status) if status is not None else "") + ".", flush=True)
         return False
     finally:
@@ -1045,8 +1052,12 @@ def test_private(body: dict):
         return {"ok": True, "message": "Private repository, encryption key and App access verified. " +
                 ("Existing snapshot is readable." if raw is not None else "No existing snapshot.") +
                 " No write attempted."}
+    except ValueError as e:
+        raise HTTPException(400, "Private connection failed: " + str(e)[:250]) from None
+    except FileNotFoundError:
+        raise HTTPException(400, "Private connection failed: encryption PEM file not found. Check Original encryption PEM path (or App PEM when blank).") from None
     except Exception as e:
-        raise HTTPException(400, "Private connection failed (" + type(e).__name__ + "). Check repository, permissions and original encryption key.")
+        raise HTTPException(400, "Private connection failed (" + type(e).__name__ + "). Check repository, permissions and original encryption key.") from None
 
 
 @app.post("/api/private/sync")
