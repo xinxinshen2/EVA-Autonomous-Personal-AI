@@ -75,7 +75,7 @@ async def serve(token, owner_id):
             if owner.bot:
                 print("Startup greeting skipped: configured owner is a bot.", flush=True)
                 return
-            await owner.send("主人，EVA上线啦！今天也可以随时来找我聊天哦～ 💙")
+            await owner.send("主人，EVA醒来啦！今天也可以随时来找我聊天哦～ 💙")
             print("EVA startup greeting sent to configured owner.", flush=True)
         except discord.Forbidden:
             print("Startup greeting blocked. Open a DM with EVA and check Discord privacy settings.", flush=True)
