@@ -39,6 +39,9 @@ class DialogueRoleTests(unittest.TestCase):
                 "version": 1, "type": "eva-personality-update",
                 "previous_identity": "old character", "identity": "new character"
             }), "sha")
+            eva.save_settings(eva.settings() | {"identity": ""})
+            self.assertTrue(eva.install_remote_character(remote))
+            self.assertEqual(eva.settings()["identity"], "new character")
             eva.save_settings(eva.settings() | {"identity": "old character"})
             self.assertTrue(eva.install_remote_character(remote))
             self.assertEqual(eva.settings()["identity"], "new character")
