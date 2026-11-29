@@ -19,9 +19,15 @@ git diff --quiet
 if errorlevel 1 goto dirty
 git diff --cached --quiet
 if errorlevel 1 goto dirty
-git symbolic-ref --quiet --short HEAD | findstr /x /c:"main" >nul
-if errorlevel 1 (
-  echo Please switch to the main branch first.
+set "EVA_BRANCH="
+for /f "delims=" %%B in ('git symbolic-ref --quiet --short HEAD 2^>nul') do set "EVA_BRANCH=%%B"
+if not defined EVA_BRANCH (
+  echo Detached HEAD or no current branch. Run git status to inspect.
+  goto fail
+)
+echo Current branch: %EVA_BRANCH%
+if /i not "%EVA_BRANCH%"=="main" if /i not "%EVA_BRANCH%"=="master" (
+  echo This updater supports main and master only. Switch to your main development branch.
   goto fail
 )
 echo Checking remote updates...
@@ -29,7 +35,7 @@ git fetch https://github.com/xinxinshen2/EVA-Autonomous-Personal-AI.git main
 if errorlevel 1 goto fail
 git merge-base --is-ancestor HEAD FETCH_HEAD
 if errorlevel 1 (
-  echo Local branch has diverged. No changes were made.
+  echo Local branch is ahead of or diverged from remote main. No changes were made.
   goto fail
 )
 rem Refuse incoming tracked private paths or credentials, including existing ignored files.
