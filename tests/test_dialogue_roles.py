@@ -1,5 +1,6 @@
 import json
 import tempfile
+from datetime import datetime, timezone, timedelta
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -19,6 +20,23 @@ class DialogueRoleTests(unittest.TestCase):
         self.assertIn(s["identity"], messages[0]["content"])
         self.assertIn("Previous assistant answers may be mistaken", messages[0]["content"])
         self.assertEqual(messages[-1]["content"], "Don't take my Captain.")
+
+    def test_clock_context_and_character_appearance(self):
+        now = datetime(2026, 11, 30, 3, 11, tzinfo=timezone(timedelta(hours=8)))
+        history = [{"kind": "assistant", "body": "hello", "created": now.timestamp(),
+                    "topic": "startup_greeting", "source": "discord:startup"}]
+        clock = eva.conversation_clock(history, [now.timestamp()], now=now)
+        self.assertIn("2026-11-30T03:11:00+08:00", clock)
+        self.assertIn("late night / early morning", clock)
+        self.assertIn("EVA's own proactive wake-up greeting", clock)
+        self.assertIn("Current user message time(s)", clock)
+        s = eva.DEFAULT | {"identity": "Silver hair with blue tips."}
+        system = eva.conversation_system(s, "assistant: I have no hair.", history)
+        request = eva.model_request(s, system, "What color is your hair?")
+        self.assertIn("Silver hair with blue tips.", request["messages"][0]["content"])
+        self.assertIn("one or two short", request["messages"][0]["content"])
+        self.assertIn("Current local date and time", request["messages"][0]["content"])
+        self.assertIn("EVA's own proactive wake-up greeting", request["messages"][0]["content"])
 
     def test_history_keeps_roles(self):
         self.assertEqual(eva.dialogue_messages([
