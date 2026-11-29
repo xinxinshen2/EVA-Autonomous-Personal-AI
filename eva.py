@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("EVA_DATA_DIR", ROOT / "data"))
+LOCAL_PEM = ROOT / "secrets" / "eva-private-key.pem"
 OLLAMA = "http://127.0.0.1:11434"
 GH = "https://api.github.com"
 TOPICS = {
@@ -41,7 +42,7 @@ DEFAULT = {
     "context": 4096, "thinking": False,
     "profile": "", "autonomous": False, "interval": 30,
     "curiosity": 35, "threshold": 80, "publish": False,
-    "app_id": "", "pem_path": "", "repo": "",
+    "app_id": "", "pem_path": "secrets/eva-private-key.pem", "repo": "",
     "private_repo": "", "private_sync": False, "sync_interval": 15,
     "encryption_pem": "", "identity": "",
 }
@@ -259,6 +260,13 @@ def public_source(ident):
     raise ValueError("Invalid public source identifier.")
 
 
+def resolve_pem(value):
+    if not str(value or "").strip():
+        return LOCAL_PEM
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else ROOT / path
+
+
 def github_token(s, repo=None):
     repo = repo or s["repo"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
@@ -267,7 +275,7 @@ def github_token(s, repo=None):
         raise ValueError("Refusing access outside the two EVA memory repositories.")
     if not str(s["app_id"]).isdigit():
         raise ValueError("Invalid App ID.")
-    key = Path(s["pem_path"]).expanduser()
+    key = resolve_pem(s["pem_path"])
     if not key.is_file():
         raise ValueError("Private key file not found.")
     now = int(time.time())
@@ -391,7 +399,7 @@ def private_sync_once(mode="auto"):
             raise ValueError("Enable private memory sync first.")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
             raise ValueError("Set your private repository.")
-        key = private_memory.key_from_pem(s["encryption_pem"] or s["pem_path"])
+        key = private_memory.key_from_pem(resolve_pem(s["encryption_pem"] or s["pem_path"]))
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
             result = private_memory.sync(db, DATA, remote, key, mode)
@@ -597,7 +605,7 @@ def test_private(body: dict):
         s = settings()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
             raise ValueError("Set the private memory repository.")
-        key = private_memory.key_from_pem(s["encryption_pem"] or s["pem_path"])
+        key = private_memory.key_from_pem(resolve_pem(s["encryption_pem"] or s["pem_path"]))
         remote = private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"]))
         try:
             remote.check()
