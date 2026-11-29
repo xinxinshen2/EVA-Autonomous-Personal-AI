@@ -12,6 +12,10 @@ Local-first autonomous personal AI companion. **V0.3 prototype** combines Qwen, 
 
 EVA currently uses Ollama as its inference engine; no separate model training or paid API is required. The installer and model downloads are skipped on subsequent starts if already present. Setup errors appear in the console; local inference service logs are under the ignored data directory. Windows installation and GPU inference require real-machine verification.
 
+## Web chat streaming
+
+The browser uses actual Ollama token streaming via the local NDJSON endpoint. The response appears progressively while the model generates it. Only completed, nonempty model replies are saved as a conversation pair and queued for private GitHub sync. Internal thinking tokens are not displayed. If the browser disconnects, the worker may still complete and save the conversation; check history before resending. Discord remains non-streaming and sends the completed reply without repeated message edits.
+
 ## Optional private Discord mode (CMD only)
 
 Use the official Discord Bot API through `discord.py`. This mode uses the same local Ollama model, SQLite cache, GitHub archive and scheduler as the web mode; it does not start FastAPI or open a browser.
