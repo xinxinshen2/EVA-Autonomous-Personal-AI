@@ -14,7 +14,7 @@ INDEX = "memory/v3/index.json"
 OBJECTS = "memory/v3/objects/"
 PAGE = 32
 CACHE_ROWS = 1000
-RECENT_PAGES = (CACHE_ROWS + PAGE - 1) // PAGE
+RECENT_PAGES = 8
 MAX_FETCH_PAGES = 3
 MAX_TERMS = 256
 MAX_PAGES = 50000
@@ -29,7 +29,7 @@ def terms(text):
             result.update(word[i:i+2] for i in range(max(1, len(word)-1)))
         else:
             result.add(word[:64])
-    return result
+    return result - {"the", "and", "you", "your", "what", "how", "that", "this", "was", "are", "hi", "hello", "is", "to", "of", "in", "it", "我想", "这个", "那个", "什么", "可以", "你好"}
 
 
 def init(c):
@@ -164,7 +164,7 @@ def install_index(c, remote, key, idx, head):
         raise ValueError("Metadata must not include journal records.")
     recent = []
     # A page may contain fewer than PAGE rows (e.g. one chat per sync).
-    for p in reversed(idx["pages"]):
+    for p in reversed(idx["pages"][-RECENT_PAGES:]):
         recent.extend(page_records(remote, key, p))
         if len(recent) >= CACHE_ROWS:
             break
