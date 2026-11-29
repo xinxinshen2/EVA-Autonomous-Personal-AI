@@ -27,6 +27,10 @@ class DiscordBridgeTests(unittest.TestCase):
                               channel=SimpleNamespace(recipient=object()))
         self.assertTrue(allowed(msg, 42))
         self.assertFalse(allowed(msg, 43))
+        # discord.py Gateway DMChannel may not populate recipient metadata.
+        msg.channel.recipient = None
+        self.assertTrue(allowed(msg, 42))
+        self.assertFalse(allowed(msg, 43))
         msg.guild = object()
         self.assertFalse(allowed(msg, 42))
         msg.guild = None
