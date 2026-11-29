@@ -497,30 +497,35 @@ def state():
 
 @app.post("/api/settings")
 def configure(body: dict):
-    if STATE["sync_busy"]:
-        raise HTTPException(409, "Memory sync is running; try again after it finishes.")
-    s = settings()
-    for k, cap in {"model":120,"embedding":120,"profile":6000,"identity":6000,"app_id":40,"pem_path":1000,"repo":180,"private_repo":180,"encryption_pem":1000}.items():
-        if k in body:
-            s[k] = bounded(body[k], cap)
-    for k in ("autonomous", "publish", "thinking", "private_sync"):
-        if k in body and isinstance(body[k], bool):
-            s[k] = body[k]
-    for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192),("sync_interval",5,1440)):
-        if k in body:
-            try:
-                s[k] = max(lo, min(hi, int(body[k])))
-            except (ValueError, TypeError):
-                raise HTTPException(400, "Invalid numeric setting")
-    if not s["model"].strip():
-        raise HTTPException(400, "Model required")
-    if STATE["sync_busy"]:
-        raise HTTPException(409, "Memory sync is running; try again after it finishes.")
-    if s["private_sync"] and not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
-        raise HTTPException(400, "Set the private memory repository before enabling sync.")
-    save_settings(s)
-    return {"ok": True}
+    if not LOCK.acquire(blocking=False):
+        raise HTTPException(409, "EVA is busy; retry shortly.")
+    try:
+        if STATE["sync_busy"]:
+            raise HTTPException(409, "Memory sync is running; try again after it finishes.")
+        s = settings()
+        for k, cap in {"model":120,"embedding":120,"profile":6000,"identity":6000,"app_id":40,"pem_path":1000,"repo":180,"private_repo":180,"encryption_pem":1000}.items():
+            if k in body:
+                s[k] = bounded(body[k], cap)
+        for k in ("autonomous", "publish", "thinking", "private_sync"):
+            if k in body and isinstance(body[k], bool):
+                s[k] = body[k]
+        for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192),("sync_interval",5,1440)):
+            if k in body:
+                try:
+                    s[k] = max(lo, min(hi, int(body[k])))
+                except (ValueError, TypeError):
+                    raise HTTPException(400, "Invalid numeric setting")
+        if not s["model"].strip():
+            raise HTTPException(400, "Model required")
+        if STATE["sync_busy"]:
+            raise HTTPException(409, "Memory sync is running; try again after it finishes.")
+        if s["private_sync"] and not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
+            raise HTTPException(400, "Set the private memory repository before enabling sync.")
+        save_settings(s)
+        return {"ok": True}
 
+    finally:
+        LOCK.release()
 
 @app.post("/api/explore")
 def run_explore(body: dict):
@@ -565,21 +570,26 @@ def chat(body: dict):
 
 @app.post("/api/feedback")
 def feedback(body: dict):
-    if STATE["sync_busy"]:
-        raise HTTPException(409, "Memory sync is running; try again after it finishes.")
-    ident, value = body.get("id"), body.get("value")
-    if value not in (-1, 1) or isinstance(value, bool):
-        raise HTTPException(400, "Invalid feedback")
-    with db() as c:
-        d = c.execute("SELECT topic,feedback FROM discoveries WHERE id=?", (ident,)).fetchone()
-        if not d:
-            raise HTTPException(404, "Discovery not found")
-        delta = value-d["feedback"]
-        c.execute("UPDATE discoveries SET feedback=? WHERE id=?", (value, ident))
-        c.execute("""INSERT INTO preferences VALUES(?,?) ON CONFLICT(topic)
-                     DO UPDATE SET score=score+excluded.score""", (d["topic"], delta))
-    return {"ok": True}
+    if not LOCK.acquire(blocking=False):
+        raise HTTPException(409, "EVA is busy; retry shortly.")
+    try:
+        if STATE["sync_busy"]:
+            raise HTTPException(409, "Memory sync is running; try again after it finishes.")
+        ident, value = body.get("id"), body.get("value")
+        if value not in (-1, 1) or isinstance(value, bool):
+            raise HTTPException(400, "Invalid feedback")
+        with db() as c:
+            d = c.execute("SELECT topic,feedback FROM discoveries WHERE id=?", (ident,)).fetchone()
+            if not d:
+                raise HTTPException(404, "Discovery not found")
+            delta = value-d["feedback"]
+            c.execute("UPDATE discoveries SET feedback=? WHERE id=?", (value, ident))
+            c.execute("""INSERT INTO preferences VALUES(?,?) ON CONFLICT(topic)
+                         DO UPDATE SET score=score+excluded.score""", (d["topic"], delta))
+        return {"ok": True}
 
+    finally:
+        LOCK.release()
 
 @app.post("/api/private/test")
 def test_private(body: dict):
