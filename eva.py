@@ -20,6 +20,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("EVA_DATA_DIR", ROOT / "data"))
 LOCAL_PEM = ROOT / "secrets" / "eva-private-key.pem"
+OWNER_APP_ID = "5979598"
+OWNER_PUBLIC_REPO = "xinxinshen2/EVA-Lifelong-Memory"
+OWNER_PRIVATE_REPO = "xinxinshen2/EVA-Private-Memory"
 OLLAMA = "http://127.0.0.1:11434"
 GH = "https://api.github.com"
 TOPICS = {
@@ -42,9 +45,9 @@ DEFAULT = {
     "context": 4096, "thinking": False,
     "profile": "", "autonomous": False, "interval": 30,
     "curiosity": 35, "threshold": 80, "publish": False,
-    "app_id": "", "pem_path": "secrets/eva-private-key.pem",
-    "repo": "xinxinshen2/EVA-Lifelong-Memory",
-    "private_repo": "xinxinshen2/EVA-Private-Memory", "private_sync": False, "sync_interval": 15,
+    "app_id": OWNER_APP_ID, "pem_path": "secrets/eva-private-key.pem",
+    "repo": OWNER_PUBLIC_REPO,
+    "private_repo": OWNER_PRIVATE_REPO, "private_sync": False, "sync_interval": 15,
     "encryption_pem": "", "identity": "",
 }
 LOCK = threading.Lock()
@@ -79,7 +82,25 @@ def db():
 def settings():
     with db() as c:
         row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
-    return DEFAULT | (json.loads(row[0]) if row else {})
+    saved = json.loads(row[0]) if row else {}
+    s = DEFAULT | saved
+    # Migrate empty configuration from earlier versions. Custom settings win.
+    for k in ("app_id", "repo", "private_repo", "pem_path"):
+        if not s[k]:
+            s[k] = DEFAULT[k]
+    owner_defaults = (
+        str(s["app_id"]) == OWNER_APP_ID
+        and s["repo"].lower() == OWNER_PUBLIC_REPO.lower()
+        and s["private_repo"].lower() == OWNER_PRIVATE_REPO.lower()
+        and resolve_pem(s["pem_path"]) == LOCAL_PEM
+    )
+    if owner_defaults and LOCAL_PEM.is_file():
+        # Placing the owner's PEM in secrets/ opts in on a fresh install.
+        # Explicit saved switches remain authoritative.
+        for k in ("private_sync", "publish"):
+            if k not in saved:
+                s[k] = True
+    return s
 
 
 def save_settings(s):
@@ -262,7 +283,7 @@ def public_source(ident):
 
 
 def resolve_pem(value):
-    if not str(value or "").strip():
+    if not str(value or "").strip() or str(value).replace("\\", "/") == "secrets/eva-private-key.pem":
         return LOCAL_PEM
     path = Path(value).expanduser()
     return path if path.is_absolute() else ROOT / path
@@ -381,6 +402,8 @@ def explore():
 
 
 def start_explore():
+    if STATE["sync_status"] == "waiting for initial sync":
+        return False
     if not LOCK.acquire(blocking=False):
         return False
     STATE["activity"] = "starting exploration"
@@ -444,7 +467,7 @@ def reindex_one():
 
 
 def scheduler():
-    while not STOP.wait(5):
+    while not STOP.is_set():
         try:
             s = settings()
             if s["private_sync"] and time.time()-SYNC_LAST_ATTEMPT >= s["sync_interval"]*60:
@@ -456,12 +479,15 @@ def scheduler():
                 reindex_one()
         except Exception:
             STATE["last_error"] = "Scheduler failed; check local database."
+        STOP.wait(5)
 
 
 @asynccontextmanager
 async def lifespan(app):
     db().close()
     STOP.clear()
+    if settings()["private_sync"]:
+        STATE["sync_status"] = "waiting for initial sync"
     thread = threading.Thread(target=scheduler, daemon=True)
     thread.start()
     yield
@@ -545,6 +571,8 @@ def run_explore(body: dict):
 
 @app.post("/api/chat")
 def chat(body: dict):
+    if STATE["sync_status"] == "waiting for initial sync":
+        raise HTTPException(409, "Initial memory recovery is pending; retry shortly.")
     msg = bounded(body.get("message"), 4000).strip()
     if not msg:
         raise HTTPException(400, "Empty message")
