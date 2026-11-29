@@ -196,7 +196,9 @@ class Remote:
 
     def check(self):
         r = self.client.get(self.root)
-        r.raise_for_status()
+        if not r.is_success:
+            raise ValueError("Private repository access check: HTTP " + str(r.status_code) +
+                             ". Verify the repository name and App installation access.")
         data = r.json()
         if data.get("private") is not True or data.get("visibility") != "private":
             raise ValueError("Refusing sync: target is not a Private repository.")
@@ -207,7 +209,8 @@ class Remote:
         r = self.client.get(self.root + "/contents/" + path)
         if r.status_code == 404:
             return None, None
-        r.raise_for_status()
+        if not r.is_success:
+            raise ValueError("Private repository file read: HTTP " + str(r.status_code) + ". Check Contents permission.")
         obj = r.json()
         if obj.get("type") != "file" or obj.get("encoding") != "base64":
             raise ValueError("Unexpected remote file.")
@@ -215,11 +218,12 @@ class Remote:
 
     def put(self, path, raw, sha=None):
         self.check()
-        payload = {"message": "EVA: encrypted memory sync", "content": base64.b64encode(raw).decode()}
+        payload = {"message": "EVA: private memory sync", "content": base64.b64encode(raw).decode()}
         if sha:
             payload["sha"] = sha
         r = self.client.put(self.root + "/contents/" + path, json=payload)
-        r.raise_for_status()
+        if not r.is_success:
+            raise ValueError("Private repository file write: HTTP " + str(r.status_code) + ". Check Contents write permission and repository rules.")
         return r.json()["content"]["sha"]
 
     def read_snapshot(self, key):
