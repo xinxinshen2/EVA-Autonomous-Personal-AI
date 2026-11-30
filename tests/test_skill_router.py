@@ -70,7 +70,23 @@ class SkillRouterTests(unittest.TestCase):
         _,call=turn.accept("skill:grass")
         turn.add(call,{"status":"login_required"})
         self.assertTrue(turn.grass_login_notice())
-        self.assertTrue(turn.accept("skill:grass")[0])
+        self.assertEqual(turn.accept("skill:grass"),(False,None))
+        self.assertTrue(turn.closed)
+        done,reply=turn.accept("skill:grass")
+        self.assertTrue(done)
+        self.assertNotIn('"status"',reply)
+        self.assertIn("sign in",reply)
+
+    def test_dashboard_error_fallback_is_conversational(self):
+        turn=router.Turn(request())
+        _,call=turn.accept("skill:grass")
+        turn.add(call,{"status":"dashboard_unrecognized"})
+        self.assertNotIn("skill:grass",turn.request["messages"][0]["content"])
+        self.assertEqual(turn.accept("skill:grass"),(False,None))
+        done,reply=turn.accept("skill:grass")
+        self.assertTrue(done)
+        self.assertIn("dashboard",reply)
+        self.assertNotIn("dashboard_unrecognized",reply)
 
     def test_stream_hides_tool_commands(self):
         events=[]
