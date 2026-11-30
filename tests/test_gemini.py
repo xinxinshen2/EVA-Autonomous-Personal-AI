@@ -31,8 +31,8 @@ class GeminiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(gemini, "CONFIG", Path(tmp)/"gemini.json"):
             config = {"api_key":"AQ.test_key"}
             gemini.CONFIG.write_text(json.dumps(config))
-            self.assertEqual(gemini.config()["daily_calls"], 30)
-            self.assertEqual(gemini.config()["max_turns"], 3)
+            self.assertEqual(gemini.config()["daily_calls"], 0)
+            self.assertEqual(gemini.config()["max_turns"], 0)
             config.update(daily_calls=0, max_turns=0)
             gemini.CONFIG.write_text(json.dumps(config))
             self.assertIsNone(gemini.status(tmp)["remaining_calls_today"])
