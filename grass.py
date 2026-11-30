@@ -163,24 +163,72 @@ def pairing_key():
         return None
 
 
-def wake_chrome(port, ident):
-    """Open a one-time local wake tab in normal Chrome; never use remote debugging."""
-    candidates = [shutil.which("chrome"), shutil.which("google-chrome"),
-                  shutil.which("chromium")]
+def chrome_candidates():
+    """Prefer registered/installed Chrome over PATH or Windows app aliases."""
     if os.name == "nt":
+        import winreg
+        key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for view in (0, winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(root, key, 0, winreg.KEY_READ | view) as k:
+                        value = winreg.QueryValue(k, None)
+                    if isinstance(value, str):
+                        yield Path(os.path.expandvars(value.strip().strip('"')))
+                except OSError:
+                    continue
         for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
             base = os.environ.get(env)
             if base:
-                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
-    exe = next((p for p in candidates if p and Path(p).is_file()), None)
-    if not exe:
-        return False
+                yield Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"
+        # Do not search PATH on Windows: executable aliases or local files may
+        # shadow the real Chrome binary and trigger an OS launch error.
+    else:
+        for name in ("google-chrome", "google-chrome-stable", "chromium"):
+            path = shutil.which(name)
+            if path:
+                yield Path(path)
+
+
+def valid_chrome_binary(path):
     try:
-        subprocess.Popen([exe, "--new-tab", f"http://127.0.0.1:{port}/wake/{ident}"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True
+        if not path.is_absolute() or not path.is_file():
+            return False
+        if os.name != "nt":
+            return os.access(path, os.X_OK)
+        if path.name.lower() != "chrome.exe" or path.stat().st_size < 65536:
+            return False
+        with path.open("rb") as fp:
+            if fp.read(2) != b"MZ":
+                return False
+            fp.seek(60)
+            offset = int.from_bytes(fp.read(4), "little")
+            if not 64 <= offset <= min(path.stat().st_size - 4, 1048576):
+                return False
+            fp.seek(offset)
+            return fp.read(4) == b"PE\0\0"
     except OSError:
         return False
+
+
+def wake_chrome(port, ident):
+    """Open the local wake tab via the installed Chrome executable."""
+    seen = set()
+    for candidate in chrome_candidates():
+        name = str(candidate).lower()
+        if name in seen or not valid_chrome_binary(candidate):
+            continue
+        seen.add(name)
+        try:
+            subprocess.Popen([str(candidate), "--new-tab",
+                              f"http://127.0.0.1:{port}/wake/{ident}"],
+                             executable=str(candidate),
+                             cwd=str(candidate.parent),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def bridge_check(key, wait=WAIT_SECONDS, port=PORT, wake=False):
@@ -282,6 +330,8 @@ def bridge_check(key, wait=WAIT_SECONDS, port=PORT, wake=False):
             server.timeout = .25
             started = time.monotonic()
             waking = wake and wake_chrome(server.server_port, ident)
+            if wake and not waking:
+                return result("chrome_launch_failed")
             deadline = started + wait
             while time.monotonic() < deadline and job["result"] is None:
                 server.handle_request()
@@ -357,7 +407,7 @@ def setup():
     input("Press Enter here when paired (keep Chrome running). ")
     print("Testing Chrome connection; use Check now in the extension to test immediately.")
     obj = bridge_check(key, wake=True)
-    if obj["status"] not in {"extension_unavailable", "browser_timeout", "bridge_error"}:
+    if obj["status"] not in {"extension_unavailable", "browser_timeout", "bridge_error", "chrome_launch_failed"}:
         READY.touch()
         save_local(obj)
         print("Chrome extension connected. EVA Grass checks enabled.")
@@ -414,6 +464,7 @@ def format_result(obj):
               "unexpected_page":"Grass 页面跳转异常，无法确认账户状态。",
               "browser_error":"Grass 网页检查失败，请确认 Chrome 和网络正常。",
               "extension_unavailable":"没有收到 Chrome 扩展回应，请确认 Chrome 已开启、扩展已启用且配对正确。",
+              "chrome_launch_failed":"无法启动已安装的 Chrome，请确认正常 Chrome 可以打开。可运行 grass.py --no-wake 后点击扩展的 Check now 测试。",
               "browser_timeout":"Chrome 扩展已接收请求，但读取网页超时，请稍后再试。",
               "bridge_error":"Grass 本地连接无法启动，请确认端口 8766 未被其他程序占用。",
               "dependency_missing":"Grass 工具依赖缺失，请重新运行登录配置。",
@@ -434,6 +485,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", "--login", dest="setup", action="store_true", help="Pair the Chrome extension (old --login command is an alias)")
     parser.add_argument("--disable", action="store_true", help="Disable EVA checks without deleting the Chrome session")
+    parser.add_argument("--no-wake", action="store_true", help="Do not launch Chrome; click Check now in the existing extension popup")
     args = parser.parse_args()
     if args.disable:
         READY.unlink(missing_ok=True)
@@ -444,7 +496,7 @@ def main():
         except Exception:
             print("Grass setup failed. Check local extension pairing and connection.", file=sys.stderr)
             return 1
-    obj = check_status(wake=True)
+    obj = check_status(wake=not args.no_wake)
     if obj.get("success") and obj.get("reader_version") in (None, "unknown", "1.0.0", "1.1.0", "1.2.0"):
         print("Reload EVA Grass Reader 1.2.1 in chrome://extensions to use the new parser.", file=sys.stderr)
     print(json.dumps(compact_result(obj), ensure_ascii=False))
