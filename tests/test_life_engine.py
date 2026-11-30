@@ -145,6 +145,39 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await asyncio.wait_for(task, 1))
         self.assertEqual(eva.STATE["life_next_wake"], 0)
 
+    def test_decision_schema_matches_current_eligibility(self):
+        with patch("core.life_engine.grass.due", return_value=False), \
+                patch("core.life_engine.weather.due", return_value=False):
+            request = prepare_decision(eva, self.worker.started, time.time(), "wake", "")
+        data = json.loads(request["messages"][-1]["content"])
+        allowed = request["format"]["properties"]["action"]["enum"]
+        self.assertEqual(allowed, data["allowed_actions"])
+        self.assertNotIn("grass_check", allowed)
+        self.assertNotIn("weather_check", allowed)
+        self.assertNotIn("explore", allowed)
+        self.assertIn("rest", allowed)
+        self.assertFalse(data["grass_tool"]["eligible_now"])
+        self.assertEqual(data["grass_tool"]["cooldown_seconds"], 1800)
+        self.assertIsNone(parse_decision('{"action":"grass_check","delay_seconds":120}', allowed))
+
+    async def test_ineligible_action_retries_without_executing(self):
+        request = {"format":{"properties":{"action":{"enum":["rest","chat"]}}},
+                   "think":True,"options":{}}
+        with patch("core.life_engine.generate", new_callable=AsyncMock,
+                   side_effect=['{"action":"grass_check","delay_seconds":120}',
+                                '{"action":"rest","delay_seconds":120}']) as generate:
+            result = await self.worker.infer(0, lambda e: request)
+        self.assertEqual(json.loads(result)["action"], "rest")
+        self.assertEqual(generate.await_count, 2)
+        self.assertFalse(generate.await_args.args[1]["think"])
+
+    async def test_unavailable_action_rejected_before_execution(self):
+        decision = parse_decision('{"action":"grass_check","delay_seconds":120}')
+        with patch("core.life_engine.grass.due", return_value=False), \
+                patch.object(self.worker, "check_grass", new_callable=AsyncMock) as check:
+            self.assertFalse(await self.worker.execute(0, decision))
+            check.assert_not_awaited()
+
     def test_evaluation_has_trusted_runtime_clock(self):
         request = prepare_evaluation(eva, "local AI", {"title": "Example 2026 paper"})
         system = request["messages"][0]["content"]
