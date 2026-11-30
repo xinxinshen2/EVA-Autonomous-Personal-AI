@@ -53,7 +53,7 @@ DEFAULT = {
     "app_id": OWNER_APP_ID, "pem_path": "secrets/eva-private-key.pem",
     "repo": OWNER_PUBLIC_REPO,
     "private_repo": OWNER_PRIVATE_REPO, "private_sync": False, "sync_interval": 15,
-    "encryption_pem": "", "identity": "", "encrypt_cloud_memory": False,
+    "encryption_pem": "", "identity": "", "encrypt_cloud_memory": False, "autonomous_followup": True,
 }
 LOCK = threading.Lock()
 STOP = threading.Event()
@@ -794,7 +794,7 @@ def configure(body: dict):
         for k, cap in {"model":120,"embedding":120,"profile":6000,"identity":6000,"app_id":40,"pem_path":1000,"repo":180,"private_repo":180,"encryption_pem":1000}.items():
             if k in body:
                 s[k] = bounded(body[k], cap)
-        for k in ("autonomous", "publish", "thinking", "private_sync", "encrypt_cloud_memory"):
+        for k in ("autonomous", "publish", "thinking", "private_sync", "encrypt_cloud_memory", "autonomous_followup"):
             if k in body and isinstance(body[k], bool):
                 s[k] = body[k]
         for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192),("sync_interval",5,1440)):
@@ -854,6 +854,8 @@ def conversation_clock(history=(), message_times=(), now=None):
         label = turn.get("kind", "message")
         if turn.get("topic") == "startup_greeting" or turn.get("source") == "discord:startup":
             label = "EVA's own proactive wake-up greeting"
+        elif turn.get("topic") == "autonomous_followup":
+            label = "EVA's own autonomous follow-up"
         recent.append(label + " at " + local_timestamp(turn["created"]))
     if recent:
         lines.append("Recent conversation timestamps (recorded local times, oldest first): " +
