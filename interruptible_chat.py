@@ -11,10 +11,13 @@ class Inbox:
     def __init__(self):
         self.pending = OrderedDict()
         self.changed = asyncio.Event()
+        self.on_input = None
 
     def add(self, ident, text):
         if ident not in self.pending:
             self.pending[ident] = text
+            if self.on_input is not None:
+                self.on_input()
             self.changed.set()
 
     def snapshot(self):
@@ -162,7 +165,7 @@ def extract(eva, s, ids, reply_id, prompt, answer, history):
         pass
 
 
-async def run_inbox(eva, inbox, channel, active, split_reply):
+async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
     """Only the send boundary commits a model answer; new input supersedes drafts."""
     while True:
         await inbox.changed.wait()
@@ -209,6 +212,8 @@ async def run_inbox(eva, inbox, channel, active, split_reply):
                     if reply_id is not None:
                         await finish_thread(extract, eva, s, ids, reply_id,
                                             prompt, "".join(delivered), history)
+                        if after_reply is not None and not inbox.pending:
+                            after_reply()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
