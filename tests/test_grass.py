@@ -76,7 +76,7 @@ class GrassTests(unittest.TestCase):
             "points":{"epoch_network_points":12.506,"epoch_uptime_points":73530.6}})
         self.assertNotIn("networks", raw)
         self.assertEqual(grass.compact_result(raw), {"status":"partial",
-            "connected":1,"visible_networks":4,"epoch_network_points":12.506,
+            "connected":1,"epoch_network_points":12.506,
             "epoch_uptime_points":73530.6})
         self.assertIsNone(grass.compact_result(grass.result("partial",
             visible_networks=4,connected=0,unknown=4,points={}))["connected"])
