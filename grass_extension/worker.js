@@ -47,9 +47,9 @@ function readGrass() {
     return {status:"access_blocked"};
   const loginPath = /\/(?:login|sign-in|signin)(?:\/|$)/i.test(location.pathname);
   const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(vis);
-  const loginButton = Array.from(document.querySelectorAll('button,a')).some(e=>vis(e)&&/^(?:sign in|log in|login|continue with google|sign in with google)$/i.test(e.innerText.trim()));
+  const loginButton = Array.from(document.querySelectorAll('button,a')).some(e=>vis(e)&&/^(?:sign in|log in|login|continue with google|sign in with google)$/i.test(String(e.innerText||'').trim()));
   const hasNetworks = /\byour networks\b/i.test(text);
-  if (loginPath || loginForm || (!hasNetworks && loginButton)) return {status:"login_required"};
+  if (loginPath || loginForm || loginButton) return {status:"login_required"};
   if (!hasNetworks) return {status:"dashboard_unrecognized"};
   const labels = {
     epoch_points:/^epoch(?:\s+\d+)?\s+(?:total\s+)?(?:earnings|points)\s*:?\s*(.*)$/i,
