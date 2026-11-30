@@ -1,4 +1,6 @@
 import tempfile
+import itertools
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -16,6 +18,43 @@ class GeminiTests(unittest.TestCase):
             self.assertTrue(gemini.reserve_call(tmp,1))
             self.assertFalse(gemini.reserve_call(tmp,1))
             self.assertEqual(gemini.remaining(tmp,1),0)
+
+    def test_unlimited_daily_limit_still_tracks_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(35):
+                self.assertTrue(gemini.reserve_call(tmp, 0))
+            self.assertIsNone(gemini.remaining(tmp, 0))
+            self.assertEqual(gemini.remaining(tmp, 40), 5)
+            self.assertFalse(gemini.reserve_call(tmp, 30))
+
+    def test_configurable_limits_and_legacy_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gemini, "CONFIG", Path(tmp)/"gemini.json"):
+            config = {"api_key":"AQ.test_key"}
+            gemini.CONFIG.write_text(json.dumps(config))
+            self.assertEqual(gemini.config()["daily_calls"], 30)
+            self.assertEqual(gemini.config()["max_turns"], 3)
+            config.update(daily_calls=0, max_turns=0)
+            gemini.CONFIG.write_text(json.dumps(config))
+            self.assertIsNone(gemini.status(tmp)["remaining_calls_today"])
+            self.assertEqual(gemini.config()["max_turns"], 0)
+            config.update(daily_calls=500, max_turns=12)
+            gemini.CONFIG.write_text(json.dumps(config))
+            self.assertEqual(gemini.config()["daily_calls"], 500)
+            self.assertEqual(gemini.config()["max_turns"], 12)
+            config["max_turns"] = -1
+            gemini.CONFIG.write_text(json.dumps(config))
+            with self.assertRaises(gemini.GeminiError):
+                gemini.config()
+
+    def test_turn_limits(self):
+        self.assertEqual(list(gemini.turns(3)), [0, 1, 2])
+        self.assertEqual(list(itertools.islice(gemini.turns(0), 10)), list(range(10)))
+
+    def test_prompt_limit(self):
+        with patch("builtins.input", side_effect=["-1", "oops", "0"]):
+            self.assertEqual(gemini.prompt_limit("Limit", 30), 0)
+        with patch("builtins.input", return_value=""):
+            self.assertEqual(gemini.prompt_limit("Limit", 3), 3)
 
     def test_request(self):
         cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key","daily_calls":1,"google_search":True}
