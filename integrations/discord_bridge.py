@@ -52,14 +52,28 @@ def split_reply(text, limit=1900):
     return parts
 
 
+WAKE_ACTIONS = {
+    "rest": "rest", "chat": "chat", "explore": "explore", "reflect": "reflect",
+    "share": "share", "grass": "grass_check", "grass_check": "grass_check",
+    "weather": "weather_check", "weather_check": "weather_check",
+}
+WAKE_HELP = "Commands: !wake [rest|chat|explore|reflect|share|grass|weather]"
+
+
 def handle_control_message(text, life):
-    """Exact owner-only control command, consumed before normal chat processing."""
-    if text.strip().casefold() != "!wake":
+    """Owner-only wake commands; never enter normal dialogue memory."""
+    parts = text.strip().casefold().split()
+    if not parts or parts[0] != "!wake":
         return False
+    if len(parts) > 2 or (len(parts) == 2 and parts[1] not in WAKE_ACTIONS):
+        print("[LIFE] " + WAKE_HELP, flush=True)
+        return True
     if life is None:
         print("[LIFE] Manual wake ignored: Life Engine not ready.", flush=True)
-    else:
+    elif len(parts) == 1:
         life.wake_now()
+    else:
+        life.wake_now(WAKE_ACTIONS[parts[1]])
     return True
 
 
