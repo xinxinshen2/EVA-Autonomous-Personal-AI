@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from core import eva
+from core import eva, task_memory as tm
 from memory import cloud_memory as cm
 from memory import private_memory as pm
 
@@ -160,6 +160,36 @@ class CloudMemoryTests(unittest.TestCase):
         self.assertEqual(cm.read_object(self.remote, None, ref), b"test data")
         with self.assertRaises(ValueError):
             cm.read_object(self.remote, None, ref | {"size": ref["size"] + 1})
+
+    def test_owner_task_restores_even_after_original_chat_leaves_cache(self):
+        # Old cloud metadata without a task queue must remain readable.
+        self.add("original conversation")
+        self.assertEqual(self.sync(), "uploaded")
+        task_id = eva.remember("user", "查《大奉打更人》的男主角", eva.settings() | {"embedding": ""})
+        operation = json.dumps({"operation":"add","question":"《大奉打更人》的男主角叫什么？","cancel_id":0}, ensure_ascii=False)
+        self.assertTrue(tm.apply_scan(eva, operation, 0, task_id))
+        self.assertEqual(self.sync(), "uploaded")
+        with patch.object(cm, "CACHE_ROWS", 1), patch.object(cm, "RECENT_PAGES", 1):
+            self.add("later unrelated dialogue")
+            self.assertEqual(self.sync(), "uploaded")
+            eva.DATA = Path(self.tmp.name) / "task-restore"
+            self.assertEqual(self.sync(), "restored")
+            self.assertFalse(eva.rows("SELECT id FROM memories WHERE id=?", (task_id,)))
+            self.assertEqual(tm.next_task(eva)["question"], "《大奉打更人》的男主角叫什么？")
+            self.assertEqual(tm.read(eva)["cursor"], task_id)
+            self.assertTrue(tm.update(eva, task_id, status="ready", report="已取得查询结果"))
+            self.assertEqual(self.sync(), "uploaded")
+            eva.DATA = Path(self.tmp.name) / "result-restore"
+            self.assertEqual(self.sync(), "restored")
+            self.assertEqual(tm.next_task(eva)["status"], "ready")
+            self.assertEqual(tm.next_task(eva)["report"], "已取得查询结果")
+            self.assertTrue(tm.finish(eva, task_id))
+            self.assertEqual(self.sync(), "uploaded")
+            eva.DATA = Path(self.tmp.name) / "completed-restore"
+            self.assertEqual(self.sync(), "restored")
+            self.assertFalse(tm.pending(eva))
+            self.assertEqual(tm.read(eva)["cursor"], task_id)
+            self.assertEqual(eva.rows("SELECT body FROM memories WHERE source=?", ("owner_task:result:"+str(task_id),))[0]["body"], "已取得查询结果")
 
     def test_chinese_keyword_matching(self):
         self.assertIn("机器人", "机器人的马达")
