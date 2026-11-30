@@ -63,19 +63,25 @@ class TaskMemoryTests(unittest.IsolatedAsyncioTestCase):
         free.assert_not_awaited()
         self.assertIs(infer.await_args.args[1],tm.prepare_result)
         self.assertIn("许七安",self.channel.send.await_args.args[0])
+        self.assertNotIn("https://example.org/novel",self.channel.send.await_args.args[0])
         self.assertFalse(tm.pending(eva))
         self.assertEqual(len(eva.rows("SELECT id FROM memories WHERE source=?",("owner_task:result:"+str(task["id"]),))),1)
 
-    async def test_unverified_answer_never_completes(self):
+    async def test_answer_without_grounding_completes(self):
         task=self.add()
         result=self.grounded()|{"grounded":False,"sources":[]}
         with patch("core.life_engine.gemini.ask",return_value=result), \
                 patch.object(self.worker,"infer",new_callable=AsyncMock,return_value='{"answered":true,"answer":"许七安"}'):
-            self.assertFalse(await self.worker.research_task(0,task,{"google_search":True}))
-        self.channel.send.assert_not_awaited()
-        self.assertEqual(tm.read(eva)["tasks"][0]["attempts"],1)
-        self.assertIsNone(tm.next_task(eva))
-        self.assertEqual(tm.next_task(eva,True)["id"],task["id"])
+            self.assertTrue(await self.worker.research_task(0,task,{"google_search":False}))
+        self.channel.send.assert_awaited_once()
+        self.assertIn("许七安",self.channel.send.await_args.args[0])
+        self.assertFalse(tm.pending(eva))
+
+    def test_incomplete_or_irrelevant_answer_does_not_complete(self):
+        raw='{"answered":true,"answer":"许七安"}'
+        self.assertIsNone(tm.result_report(raw,self.grounded()|{"finish_reason":"MAX_TOKENS"}))
+        self.assertIsNone(tm.result_report(raw,self.grounded()|{"text":""}))
+        self.assertIsNone(tm.result_report('{"answered":false,"answer":""}',self.grounded()))
 
     async def test_ready_result_survives_failed_delivery(self):
         task=self.add()
