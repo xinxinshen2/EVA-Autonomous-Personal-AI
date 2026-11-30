@@ -13,9 +13,9 @@ from core.console_log import log
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "secrets" / "gemini.json"
 DEFAULT_MODEL = "gemini-3.8-flash"
-DEFAULT_DAILY_CALLS = 30
-DEFAULT_MAX_TURNS = 3
-MAX_TURNS = DEFAULT_MAX_TURNS  # Compatibility with older callers.
+DEFAULT_DAILY_CALLS = 0
+DEFAULT_MAX_TURNS = 0
+MAX_TURNS = 3  # Legacy compatibility only; current callers use configurable turns().
 
 class GeminiError(Exception):
     pass
