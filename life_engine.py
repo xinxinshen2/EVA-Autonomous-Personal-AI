@@ -7,7 +7,7 @@ import asyncio
 import json
 import math
 import time
-import grass
+from skills.grass import grass
 from skills import router
 from skills.weather import weather
 
