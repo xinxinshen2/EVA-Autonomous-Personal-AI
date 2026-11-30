@@ -141,8 +141,10 @@ def decision_request(base, retry=False):
     out["stream"]=True
     out["keep_alive"]="2m"
     if "think" in out:
-        out["think"]=False
-    out["options"]={**out.get("options",{}),"temperature":0,"num_predict":160}
+        out["think"]=not retry
+    # Thinking tokens share the generation budget; leave room for final JSON.
+    out["options"]={**out.get("options",{}),"temperature":0,
+                    "num_predict":1536 if out.get("think") is True else 256}
     return out
 
 
@@ -237,6 +239,7 @@ class Turn:
     def __init__(self,request):
         self.base=copy.deepcopy(request)
         self.request=decision_request(self.base)
+        print("Skill selector: thinking " + ("on" if self.request.get("think") is True else "off"), flush=True)
         self.message=next((m["content"] for m in reversed(request["messages"]) if m.get("role")=="user"),"")
         self.records=[]
         self.retried=False
@@ -250,6 +253,7 @@ class Turn:
             if not self.retried:
                 self.retried=True
                 self.request=decision_request(self.base,retry=True)
+                print("Skill selector: retrying with thinking off", flush=True)
                 return False
             self.records.append({"skill":"unknown","arguments":{},"result":{"status":"invalid_skill_command"}})
             calls=[]
