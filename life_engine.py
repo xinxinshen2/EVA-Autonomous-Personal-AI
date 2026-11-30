@@ -84,7 +84,13 @@ def context(eva, started, last_explore_attempt=0):
     previous_grass = grass.last_status() if grass.available() else {}
     data = {
         "grass_tool": {"configured": grass.available(), "last_status": previous_grass.get("status"),
-                       "seconds_since_check": seconds_since(now, previous_grass.get("checked_at", 0))},
+                       "seconds_since_check": seconds_since(now, previous_grass.get("checked_at", 0)),
+                       "last_visible_networks": previous_grass.get("visible_networks"),
+                       "last_connected": previous_grass.get("connected"),
+                       "last_disconnected": previous_grass.get("disconnected"),
+                       "last_unknown": previous_grass.get("unknown"),
+                       "last_points": previous_grass.get("points", {}),
+                       "counts_complete": previous_grass.get("network_counts_complete", False)},
         "session_uptime_seconds": seconds_since(now, started),
         "seconds_since_last_autonomous_activity": seconds_since(now, eva.STATE.get("life_last_activity_at", 0)),
         "last_autonomous_action": eva.STATE.get("life_last_action", ""),
