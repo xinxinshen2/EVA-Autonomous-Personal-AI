@@ -177,12 +177,17 @@ class PrivateMemoryTests(unittest.TestCase):
                 "identity": "seed personality", "avatar": base64.b64encode(image.getvalue()).decode("ascii")}
         eva.save_settings(eva.settings() | {"identity": "existing custom personality"})
         remote = Mock()
-        remote.get.return_value = (json.dumps(pack).encode(), "seed-sha")
+        # The current restore path checks the optional revision before bootstrap.
+        remote.get.side_effect = lambda name: (
+            (json.dumps(pack).encode(), "seed-sha") if name == "character/bootstrap.json" else (None, None)
+        )
         self.assertTrue(eva.install_remote_character(remote))
         self.assertEqual(eva.settings()["identity"], "existing custom personality")
         self.assertEqual(eva.character_avatar().body, image.getvalue())
         self.assertFalse(eva.install_remote_character(remote))
-        remote.get.assert_called_once_with("character/bootstrap.json")
+        self.assertEqual([entry.args[0] for entry in remote.get.call_args_list],
+                         ["character/personality-update.json", "character/bootstrap.json",
+                          "character/personality-update.json"])
 
     def test_defaults(self):
         s = eva.settings()
