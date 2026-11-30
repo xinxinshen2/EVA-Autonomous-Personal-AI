@@ -5,7 +5,7 @@ import re
 from collections import OrderedDict
 
 import httpx
-import grass
+from skills.grass import grass
 from skills import router
 
 
