@@ -265,6 +265,8 @@ def prepare_gemini_followup(eva, transcript, result):
     request = eva.model_request(s, gemini.EXTERNAL_ROLE + " Decide if further public knowledge conversation is useful. Return only JSON.",
                                 gemini.followup_prompt(transcript, result), structured=True, stream=True, reasoning=True)
     request["format"] = gemini.followup_schema()
+    # Keep the entire latest Gemini answer, not the generic chat prompt slice.
+    request["messages"][-1]["content"] = gemini.followup_prompt(transcript, result)
     if request.get("think") is True:
         request["options"]["num_ctx"] = max(8192, request["options"].get("num_ctx", 4096))
         request["options"]["num_predict"] = 2048
@@ -532,7 +534,7 @@ class LifeEngine:
                 return False
             log("EVA", f"Gemini conversation — turn {turn + 1}")
             try:
-                result = await asyncio.to_thread(gemini.ask, cfg, eva.DATA, question, transcript)
+                result = await asyncio.to_thread(gemini.ask, cfg, eva.DATA, question, transcript, require_search=(turn == 0))
             except gemini.GeminiError as exc:
                 log("WARNING", str(exc))
                 return False
