@@ -69,20 +69,18 @@ class GeminiTests(unittest.TestCase):
                 gemini.ask(cfg,tmp,"More?")
             self.assertEqual(post.call_count,1)
 
-    def test_grounded_opening_retries_only_once_and_preserves_complete_reply(self):
+    def test_grounded_opening_uses_one_call_and_preserves_complete_reply(self):
         cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
              "daily_calls":2,"google_search":True}
         answer="Complete paragraph. " * 180 + "FINAL SENTENCE."
-        first=Mock(status_code=200)
-        first.json.return_value={"candidates":[{"content":{"parts":[{"text":"Ungrounded answer"}]}}]}
         second=Mock(status_code=200)
         second.json.return_value={"candidates":[{"content":{"parts":[{"text":answer}]},
             "finishReason":"STOP","groundingMetadata":{"webSearchQueries":["example research"],
             "groundingChunks":[{"web":{"title":"Research","uri":"https://example.com/research"}}]}}]}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(gemini.httpx,"post",side_effect=[first,second]) as post:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gemini.httpx,"post",return_value=second) as post:
             result=gemini.ask(cfg,tmp,"What is new in research?",require_search=True)
-            self.assertEqual(post.call_count,2)
-            self.assertEqual(gemini.remaining(tmp,2),0)
+            self.assertEqual(post.call_count,1)
+            self.assertEqual(gemini.remaining(tmp,2),1)
             self.assertTrue(result["grounded"])
             self.assertEqual(result["text"],answer)
             self.assertEqual(result["finish_reason"],"STOP")
@@ -90,7 +88,7 @@ class GeminiTests(unittest.TestCase):
             self.assertIn("FINAL SENTENCE.",gemini.followup_prompt([{"role":"model","text":answer}],result))
             self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"],3072)
 
-    def test_grounding_retry_respects_daily_limit(self):
+    def test_ungrounded_answer_does_not_retry(self):
         cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
              "daily_calls":1,"google_search":True}
         response=Mock(status_code=200)
@@ -100,7 +98,8 @@ class GeminiTests(unittest.TestCase):
             self.assertEqual(post.call_count,1)
             self.assertFalse(result["grounded"])
             self.assertEqual(result["finish_reason"],"MAX_TOKENS")
-            self.assertIn("不是实时检索",gemini.followup_prompt([],result))
+            self.assertIn("无需索要来源",gemini.followup_prompt([],result))
+            self.assertIn("without a bibliography",post.call_args.kwargs["json"]["systemInstruction"]["parts"][0]["text"])
 
     def test_search_disabled_does_not_retry_or_add_tools(self):
         cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
@@ -124,7 +123,9 @@ class GeminiTests(unittest.TestCase):
         eva.settings.return_value = {}
         eva.remember.return_value = 42
         with patch.object(gemini,"log") as log:
-            self.assertTrue(gemini.save_note(eva,"topic","useful note",{"sources":[]}))
+            self.assertTrue(gemini.save_note(eva,"topic","useful note",{"sources":[{"title":"Reference","url":"https://example.org/source"}]}))
+            self.assertNotIn("https://example.org/source",eva.remember.call_args.args[1])
+            self.assertIn("useful note",eva.remember.call_args.args[1])
             self.assertIn("id=42", log.call_args.args[1])
             self.assertFalse(gemini.save_note(eva,"topic","",{}))
             self.assertIn("nothing saved", log.call_args.args[1])
