@@ -1,12 +1,18 @@
+import json
 import unittest
 from unittest.mock import patch
 from skills import router
 
 
-def request():
+def request(message="Can I go outside without an umbrella?", history=()):
     return {"messages":[{"role":"system","content":"Character EVA. Actual clock."},
-                        {"role":"user","content":"Can I go outside without an umbrella?"}],
-            "stream":True}
+                        *history,
+                        {"role":"user","content":message}],
+            "stream":True,"options":{"num_ctx":4096,"temperature":0.4},"think":True}
+
+
+def decision(action,city="",days=3):
+    return json.dumps({"action":action,"city":city,"days":days},ensure_ascii=False)
 
 
 class SkillRouterTests(unittest.TestCase):
@@ -14,79 +20,104 @@ class SkillRouterTests(unittest.TestCase):
         self.assertEqual(router.parse_call("skill:grass"),("grass",{}))
         self.assertEqual(router.parse_call('skill:weather {"city":"Tokyo, JP","days":7}'),
                          ("weather",{"city":"Tokyo, JP","days":7}))
-        self.assertEqual(router.parse_call("skill:weather"),("weather",{}))
-        for text in ("Tell me skill:grass", "skill:grass\nSome extra text",
-                     "skill:unknown", 'skill:grass {"city":"Klang"}',
-                     'skill:weather {"days":true}', 'skill:weather {"days":8}',
-                     'skill:weather {"url":"https://example.com"}',
-                     'skill:weather {"city":"https://example.com"}',
-                     'skill:weather {"days":NaN}', 'skill:weather {} trailing'):
-            self.assertIsNone(router.parse_call(text),text)
+        self.assertIsNone(router.parse_call("skill:grass\nextra"))
+        self.assertIsNone(router.parse_call("skill:shell"))
+
+    def test_structured_selection_validation(self):
+        self.assertEqual(router.parse_decision(decision("reply")),[])
+        self.assertEqual(router.parse_decision(decision("grass")),[("grass",{})])
+        self.assertEqual(router.parse_decision(decision("weather","Klang, MY",7)),
+                         [("weather",{"city":"Klang, MY","days":7})])
+        self.assertEqual(router.parse_decision(decision("both")),
+                         [("grass",{}),("weather",{"days":3})])
+        for value in ("I am checking...", "skill:grass", "[]", "{}",
+                      decision("shell"), decision("grass","Klang"),
+                      decision("weather","https://example.com"),
+                      decision("weather","Klang",True),decision("weather","Klang",8),
+                      '{"action":"reply","city":"","days":3,"command":"shell"}'):
+            self.assertIsNone(router.parse_decision(value),value)
+
+    def test_selection_is_separate_from_character_and_uses_recent_context(self):
+        original=request("巴生呢",[
+            {"role":"user","content":"明天天气怎样"},
+            {"role":"assistant","content":"你想查询哪个城市？"}])
+        turn=router.Turn(original)
+        self.assertEqual(turn.request["format"],router.DECISION_SCHEMA)
+        self.assertFalse(turn.request["think"])
+        self.assertEqual(turn.request["options"]["temperature"],0)
+        self.assertNotIn("Character EVA",turn.request["messages"][0]["content"])
+        payload=json.loads(turn.request["messages"][1]["content"])
+        self.assertEqual(payload["latest_user"],"巴生呢")
+        self.assertEqual(payload["recent_dialogue"][0]["text"],"明天天气怎样")
+        self.assertTrue(turn.select(decision("weather","Klang, MY")))
+        self.assertEqual(turn.calls,[("weather",{"city":"Klang, MY","days":3})])
+        self.assertEqual(original["messages"][0]["content"],"Character EVA. Actual clock.")
 
     def test_normal_reply_no_execution(self):
-        turn=router.Turn(request())
+        turn=router.Turn(request("你好"))
         with patch.object(router,"execute") as execute:
-            self.assertEqual(turn.accept("你好主人！"),(True,"你好主人！"))
+            self.assertTrue(turn.select(decision("reply")))
+            self.assertFalse(turn.calls)
+            answer=turn.prepare_answer()
+            self.assertNotIn("format",answer)
+            self.assertIn("Character EVA",answer["messages"][0]["content"])
+            self.assertIn("empty means no calls",answer["messages"][0]["content"])
+            self.assertEqual(turn.finish("你好主人！"),"你好主人！")
             execute.assert_not_called()
-        self.assertFalse(turn.records)
 
-    def test_implicit_intent_model_selects_and_receives_real_fields(self):
+    def test_weather_actual_result_passed_to_answer(self):
         turn=router.Turn(request())
-        self.assertIn("skill:weather",turn.request["messages"][0]["content"])
-        self.assertEqual(turn.request["messages"][-1],request()["messages"][-1])
-        finished,call=turn.accept('skill:weather {"days":1}')
-        self.assertFalse(finished)
+        self.assertTrue(turn.select(decision("weather","",1)))
         data={"status":"ok","current":{"temperature_c":30},"forecast":[{"rain_probability_pct":80}]}
         with patch.object(router.weather,"get_weather",return_value=data) as f:
-            result=router.execute(call)
+            for call in turn.calls:
+                turn.add(call,router.execute(call))
             f.assert_called_once_with(None,1)
-        turn.add(call,result)
-        self.assertIn('"rain_probability_pct":80',turn.request["messages"][0]["content"])
-        self.assertEqual(turn.request["messages"][-1],request()["messages"][-1])
-        self.assertEqual(turn.accept("带把伞吧。"),(True,"带把伞吧。"))
+        answer=turn.prepare_answer()
+        self.assertNotIn("format",answer)
+        self.assertIn('"rain_probability_pct":80',answer["messages"][0]["content"])
+        self.assertIn("Character EVA",answer["messages"][0]["content"])
+        self.assertEqual(answer["messages"][-1],request()["messages"][-1])
+        self.assertEqual(turn.finish("带把伞吧。"),"带把伞吧。")
 
-    def test_grass_is_compact_and_calls_are_bounded(self):
-        turn=router.Turn(request())
-        _,call=turn.accept("skill:grass")
+    def test_grass_is_compact_and_both_calls_bounded(self):
+        turn=router.Turn(request("Check my Grass and weather"))
+        turn.select(decision("both"))
+        self.assertEqual(len(turn.calls),2)
         obj={"status":"partial","success":True,"visible_networks":4,
              "unknown":0,"connected":1,"points":{"epoch_network_points":12.5,"epoch_uptime_points":100}}
         with patch.object(router.grass,"check_status",return_value=obj) as f:
-            data=router.execute(call)
+            data=router.execute(turn.calls[0])
             f.assert_called_once_with()
         self.assertEqual(data["connected"],1)
         self.assertNotIn("visible_networks",data)
-        turn.add(call,data)
-        _,second=turn.accept("skill:weather")
-        turn.add(second,{"status":"location_required"})
-        self.assertTrue(turn.accept("skill:grass")[0])
+        turn.add(turn.calls[0],data)
+        turn.add(turn.calls[1],{"status":"location_required"})
+        turn.prepare_answer()
+        # A command in the answer phase must never run a third tool.
+        self.assertIn("12.5",turn.finish("skill:grass"))
         self.assertEqual(len(turn.records),2)
 
-    def test_invalid_and_repeated_call_do_not_execute(self):
+    def test_invalid_decision_retried_once_then_no_tool(self):
         turn=router.Turn(request())
-        self.assertEqual(turn.accept("skill:shell"),(False,None))
-        self.assertTrue(turn.accept("skill:grass")[0])
-        self.assertEqual(len(turn.records),1)
-        turn=router.Turn(request())
-        _,call=turn.accept("skill:grass")
-        turn.add(call,{"status":"login_required"})
-        self.assertTrue(turn.grass_login_notice())
-        self.assertEqual(turn.accept("skill:grass"),(False,None))
-        self.assertTrue(turn.closed)
-        done,reply=turn.accept("skill:grass")
-        self.assertTrue(done)
-        self.assertNotIn('"status"',reply)
-        self.assertIn("sign in",reply)
+        self.assertFalse(turn.select("I am checking"))
+        self.assertTrue(turn.retried)
+        self.assertTrue(turn.select("{}"))
+        self.assertTrue(turn.ready)
+        self.assertFalse(turn.calls)
+        self.assertEqual(turn.records[0]["result"]["status"],"invalid_skill_command")
+        self.assertNotIn("format",turn.prepare_answer())
 
-    def test_dashboard_error_fallback_is_conversational(self):
-        turn=router.Turn(request())
-        _,call=turn.accept("skill:grass")
-        turn.add(call,{"status":"dashboard_unrecognized"})
-        self.assertNotIn("skill:grass",turn.request["messages"][0]["content"])
-        self.assertEqual(turn.accept("skill:grass"),(False,None))
-        done,reply=turn.accept("skill:grass")
-        self.assertTrue(done)
-        self.assertIn("dashboard",reply)
-        self.assertNotIn("dashboard_unrecognized",reply)
+    def test_dashboard_and_login_error_fallback(self):
+        for status,phrase in (("dashboard_unrecognized","dashboard"),("login_required","sign in")):
+            turn=router.Turn(request("Check Grass"))
+            turn.select(decision("grass"))
+            turn.add(turn.calls[0],{"status":status})
+            turn.prepare_answer()
+            reply=turn.finish("skill:grass")
+            self.assertIn(phrase,reply)
+            self.assertNotIn('"status"',reply)
+            self.assertEqual(turn.grass_login_notice(),status=="login_required")
 
     def test_stream_hides_tool_commands(self):
         events=[]
