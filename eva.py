@@ -251,6 +251,10 @@ def llm(s, system, prompt, structured=False, history=()):
 
 def llm_stream(s, system, prompt, emit, history=()):
     request = model_request(s, system, prompt, stream=True, history=history)
+    return stream_request(request, emit)
+
+
+def stream_request(request, emit):
     parts, size, complete = [], 0, False
     with httpx.stream("POST", OLLAMA + "/api/chat", json=request,
                       timeout=240, trust_env=False) as response:
@@ -941,26 +945,22 @@ def run_chat(body, emit=None):
         s = settings()
         received_at = time.time()
         history = list(reversed(rows("SELECT kind,body,created,topic,source FROM memories WHERE kind IN ('user','assistant') ORDER BY id DESC LIMIT 6")))
-        import grass
-        from skills.weather import weather
-        weather_query = weather.wants_check(msg)
-        grass_query = grass.wants_check(msg) and not weather_query
-        if weather_query:
-            answer = weather.format_result(weather.query(msg), msg)
-            if emit is not None:
-                emit({"type": "delta", "text": answer})
-        elif grass_query:
-            answer = grass.format_result(grass.check_status())
-            if emit is not None:
-                emit({"type": "delta", "text": answer})
-        else:
-            memory = retrieve(msg, s)
-            system = conversation_system(s, memory, history, [received_at])
-            dialogue = dialogue_messages(history)
-            if emit is None:
-                answer = llm(s, system, msg, history=dialogue)
-            else:
-                answer = llm_stream(s, system, msg, emit, history=dialogue)
+        from skills import router
+        memory = retrieve(msg, s)
+        system = conversation_system(s, memory, history, [received_at])
+        dialogue = dialogue_messages(history)
+        turn = router.Turn(model_request(s, system, msg, stream=True, history=dialogue))
+        while True:
+            gate = router.StreamGate(emit or (lambda event: None))
+            draft = stream_request(turn.request, gate)
+            finished, value = turn.accept(draft)
+            if finished:
+                answer = value
+                gate.finish(answer)
+                break
+            if value is not None:
+                print("Skill call: " + value[0], flush=True)
+                turn.add(value, router.execute(value))
         if emit is not None:
             emit({"type": "saving"})
         vectors = [embed(text, s) for text in (msg, answer)]
@@ -975,7 +975,7 @@ def run_chat(body, emit=None):
         source = "chat:" + ":".join(str(i) for i in ids)
         request_sync()
         try:
-            if not grass_query and not weather_query:
+            if not turn.records:
                 extract_cognitive_memory(s, msg, answer, recent=history, source=source)
         except Exception:
             # Raw conversation is already committed; extraction is best effort.
