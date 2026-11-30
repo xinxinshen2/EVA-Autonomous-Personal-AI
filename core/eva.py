@@ -184,7 +184,7 @@ def retrieve(query, s, limit=5, exclude_ids=(), now=None):
     cognitive, raw = [], []
 
     def consider(m):
-        if m.get("id") in excluded:
+        if m.get("id") in excluded or m.get("kind") == "exploration":
             return
         lexical = len(q & cloud_memory.terms(m["body"])) / max(1, len(q))
         semantic = cosine(v, json.loads(m["vector"])) if (
@@ -228,6 +228,26 @@ def retrieve(query, s, limit=5, exclude_ids=(), now=None):
         f"{kind} ({'message sent' if kind in ('user','assistant') else 'memory recorded'}: "
         f"{temporal_label(created, now)}): {body}"
         for _, kind, body, created in selected)[:2000]
+
+
+def autonomous_owner_archive(query):
+    """Bounded on-demand GitHub recall for autonomous owner context."""
+    s = settings()
+    if not s["private_sync"]:
+        return []
+    with closing(db()) as c:
+        st = c.execute("SELECT repo FROM cloud_state WHERE id=1").fetchone()
+    if not st or st["repo"] != s["private_repo"].lower():
+        return []
+    try:
+        return [m for m in cloud_memory.archive_candidates(
+            db, query,
+            lambda: private_memory.Remote(s["private_repo"], github_token(s, s["private_repo"])),
+            lambda: private_memory.key_from_pem(resolve_pem(s["encryption_pem"] or s["pem_path"])))
+            if m["kind"] in ("user", "profile_note")]
+    except Exception:
+        STATE["last_error"] = "Archived owner memory temporarily unavailable; using local cache."
+        return []
 
 
 def model_request(s, system, prompt, structured=False, stream=False, history=(), reasoning=False):
