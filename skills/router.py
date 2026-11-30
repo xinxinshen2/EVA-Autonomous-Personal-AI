@@ -186,7 +186,6 @@ def answer_request(base, records):
         "epoch_network_points and epoch_uptime_points are separate reward point totals, NOT time or duration. "
         "partial means some dashboard fields may be unavailable, not that login failed. "
         "Report connected first whenever the owner asks about online status. Do not invent a login problem; only login_required indicates that sign-in is needed. "
-        "Configured autonomous Grass checks can notify once per confirmed zero episode; no fixed checking time is guaranteed. "
         "No tool commands are accepted in this answer phase. Never say that you are loading, "
         "connecting, executing, waiting for a result, or that you just checked something unless "
         "the program actually supplied a result below. Never invent live values. "
