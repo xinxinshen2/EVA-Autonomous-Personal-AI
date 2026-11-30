@@ -159,13 +159,12 @@ def ask(cfg,data,question,history=(), *, require_search=False):
               "You are peers, not EVA's owner and not roleplaying her owner. Answer EVA's questions directly, "
               "share knowledge naturally and distinguish facts from uncertainty. Keep replies focused and complete, "
               "typically within 250-450 words, and do not ask for private data. "
-              "Never pretend to have searched.")
+              "Never pretend to have searched. Answer naturally without a bibliography, citation markers, "
+              "source list or links unless the question specifically asks for them.")
     if search_enabled:
-        system += (" Use Google Search for recent developments, discoveries, news or claims that need current evidence. "
-                   "Include source references when available.")
+        system += " Use Google Search when useful for recent or unfamiliar information."
     if require_search:
-        system += (" This is the beginning of a public knowledge exploration. Actually use the Google Search tool "
-                   "before answering, even if the topic is familiar. Find at least one relevant public source.")
+        system += " Prefer Google Search for this public inquiry when helpful; an answer from existing knowledge is also acceptable."
     payload = {"contents":contents,
                "systemInstruction":{"parts":[{"text":system}]},
                "generationConfig":{"maxOutputTokens":3072}}
@@ -174,61 +173,35 @@ def ask(cfg,data,question,history=(), *, require_search=False):
     try:
         log("SKILL",f"Gemini conversation: {cfg['model']}")
         log("EVA", "To Gemini: " + console_text(question, cfg["api_key"]))
-        result = None
-        # Google controls actual grounding. Retry at most once, only for requested
-        # exploration grounding and only if the local daily budget permits it.
-        for attempt in range(2 if require_search else 1):
-            if not reserve_call(data,cfg["daily_calls"]):
-                if result is not None:
-                    log("WARNING", "Search retry skipped: daily Gemini call limit reached.")
-                    break
-                raise GeminiError("Daily Gemini call limit reached.")
-            if attempt:
-                log("RETRY", "No Google Search evidence returned; requesting a grounded answer once more.")
-                payload["systemInstruction"]["parts"][0]["text"] = system + (
-                    " The previous response had no grounding metadata. Execute Google Search now and base "
-                    "the answer on retrieved sources, rather than answering from model knowledge alone.")
-            response=httpx.post(endpoint(cfg),headers={"x-goog-api-key":cfg["api_key"]},json=payload,
-                                timeout=90,trust_env=False,follow_redirects=False)
-            if response.status_code != 200:
-                if result is not None:
-                    log("WARNING", f"Search retry returned HTTP {response.status_code}; using ungrounded first answer.")
-                    break
-                raise GeminiError(f"Gemini HTTP {response.status_code}; check access, billing and key scope.")
-            body=response.json()
-            candidate=body.get("candidates",[{}])[0]
-            answer="".join(p.get("text","") for p in candidate.get("content",{}).get("parts",[])
-                           if isinstance(p,dict) and not p.get("thought") and isinstance(p.get("text"),str))
-            if not answer.strip():
-                if result is not None:
-                    log("WARNING", "Search retry returned no usable text; using first answer.")
-                    break
-                raise GeminiError("Gemini returned no usable text.")
-            grounding=candidate.get("groundingMetadata") or {}
-            sources=[]
-            for chunk in grounding.get("groundingChunks",[])[:8]:
-                web=chunk.get("web",{})
-                uri=web.get("uri","")
-                if isinstance(uri,str) and uri.startswith("https://") and len(uri)<=2000:
-                    sources.append({"title":str(web.get("title",""))[:150],"url":uri})
-            queries=[q for q in grounding.get("webSearchQueries",[]) if isinstance(q,str) and q.strip()][:10]
-            grounded=bool(sources or queries)
-            finish=str(candidate.get("finishReason") or "unknown")
-            usage=body.get("usageMetadata",{})
-            counts={k:v for k,v in usage.items() if k in ("promptTokenCount","candidatesTokenCount","thoughtsTokenCount","totalTokenCount") and type(v) is int}
-            log("RESULT","Gemini answered; search="+str(grounded).lower()+"; finish="+finish+"; usage="+json.dumps(counts))
-            result={"text":answer,"sources":sources,"grounded":grounded,"finish_reason":finish,"search_queries":queries}
-            if grounded or not require_search:
-                break
-        if not result["grounded"]:
-            log("WARNING" if require_search else "RESULT",
-                "Google Search not confirmed; treat this as model-generated knowledge, not live news.")
+        # One request per turn. Missing grounding is not a failure or a retry trigger.
+        if not reserve_call(data,cfg["daily_calls"]):
+            raise GeminiError("Daily Gemini call limit reached.")
+        response=httpx.post(endpoint(cfg),headers={"x-goog-api-key":cfg["api_key"]},json=payload,
+                            timeout=90,trust_env=False,follow_redirects=False)
+        if response.status_code != 200:
+            raise GeminiError(f"Gemini HTTP {response.status_code}; check access, billing and key scope.")
+        body=response.json()
+        candidate=body.get("candidates",[{}])[0]
+        answer="".join(p.get("text","") for p in candidate.get("content",{}).get("parts",[])
+                       if isinstance(p,dict) and not p.get("thought") and isinstance(p.get("text"),str))
+        if not answer.strip():
+            raise GeminiError("Gemini returned no usable text.")
+        grounding=candidate.get("groundingMetadata") or {}
+        sources=[]
+        for chunk in grounding.get("groundingChunks",[])[:8]:
+            web=chunk.get("web",{})
+            uri=web.get("uri","")
+            if isinstance(uri,str) and uri.startswith("https://") and len(uri)<=2000:
+                sources.append({"title":str(web.get("title",""))[:150],"url":uri})
+        queries=[q for q in grounding.get("webSearchQueries",[]) if isinstance(q,str) and q.strip()][:10]
+        grounded=bool(sources or queries)
+        finish=str(candidate.get("finishReason") or "unknown")
+        usage=body.get("usageMetadata",{})
+        counts={k:v for k,v in usage.items() if k in ("promptTokenCount","candidatesTokenCount","thoughtsTokenCount","totalTokenCount") and type(v) is int}
+        log("RESULT","Gemini answered; search="+str(grounded).lower()+"; finish="+finish+"; usage="+json.dumps(counts))
+        result={"text":answer,"sources":sources,"grounded":grounded,"finish_reason":finish,"search_queries":queries}
         if result["finish_reason"] in ("MAX_TOKENS", "CONTINUATION"):
             log("WARNING", "Gemini stopped at its output limit; answer may be incomplete.")
-        if result["search_queries"]:
-            log("GEMINI", "Google Search queries: " + console_text(json.dumps(result["search_queries"], ensure_ascii=False), cfg["api_key"]))
-        for source in result["sources"]:
-            log("GEMINI", "Source: " + console_text(source["title"] + " — " + source["url"], cfg["api_key"]))
         log("GEMINI", "To EVA: " + console_text(result["text"], cfg["api_key"]))
         return result
     except GeminiError:
@@ -262,8 +235,7 @@ def analysis_prompt(transcript, result):
             + json.dumps(transcript[-2:], ensure_ascii=False)
             + "\nGoogle Search 是否有 API 元数据支持：" + str(bool(result.get("grounded"))).lower()
             + "\nGemini 结束原因：" + str(result.get("finish_reason", "unknown"))
-            + "\n来源标题：" + json.dumps([s.get("title", "") for s in result.get("sources", [])[:8]], ensure_ascii=False)
-            + "\n没有搜索证据时，只视为模型生成的知识，不是实时检索。"
+            + "\n默认接受 Gemini 的实质性回答作为学习材料，无需索要来源或独立查证；没有搜索元数据时，不声称已实时检索。"
             "MAX_TOKENS 或 CONTINUATION 表示回答可能不完整。")
 
 
@@ -294,8 +266,8 @@ def decision_prompt(transcript, result, analysis=None):
             "返回两个 JSON 字符串字段：next_question（空字符串代表结束）和 knowledge。"
             "next_question 是直接对 Gemini 说的话，语言自由，不称对方为主人。"
             "knowledge 优先用简洁中文，保留英文专业术语、名称及必要原文。"
-            "即使结束交流，有值得保存的新知识也应记录；无有用知识或过于不确定才留空。"
-            "区分未经验证的说法，不发送隐私、聊天记录、密钥或身份信息。"
+            "即使结束交流，有值得保存的新知识也应记录；不因缺少来源而拒绝保存。"
+            "无需索要或列出来源，保留 Gemini 本身表达的不确定性；不发送隐私、聊天记录、密钥或身份信息。"
             "两个字段都不要包含原始思考过程。")
 
 
@@ -308,10 +280,9 @@ def save_note(eva,topic,note,result):
     if not isinstance(note,str) or not note.strip():
         log("MEMORY", "No knowledge note selected; nothing saved.")
         return False
-    sources="\n".join(s["title"]+": "+s["url"] for s in result.get("sources",[])[:3])
-    body=("External Gemini conversation; AI-generated information, not independently verified.\n"
+    body=("External Gemini conversation; AI-generated information.\n"
           +("Google Search confirmed by API metadata.\n" if result.get("grounded") else "Google Search not confirmed; not live-retrieved evidence.\n")
-          +note[:1600]+("\nGrounding references: "+sources if sources else "\nNo search references returned."))
+          +note[:1600])
     try:
         memory_id = eva.remember("knowledge",body,eva.settings()|{"embedding":""},topic[:80],"gemini:conversation")
     except Exception as exc:
