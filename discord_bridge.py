@@ -117,7 +117,7 @@ async def serve(token, owner_id):
     import discord
     import eva
     from interruptible_chat import Inbox, run_inbox
-    from autonomous_followup import Followups
+    from life_engine import LifeEngine
 
     intents = discord.Intents.none()
     intents.guilds = True
@@ -182,7 +182,7 @@ async def serve(token, owner_id):
     async def on_ready():
         nonlocal greeting_attempted, owner_channel, poll_task, chat_task, followup_task
         print("EVA Discord connected. Owner-only DMs. No web server.", flush=True)
-        print("Discord bridge: interruptible chat + autonomous follow-ups + gateway/history fallback; discord.py " + discord.__version__, flush=True)
+        print("Discord bridge: interruptible chat + unified life engine + gateway/history fallback; discord.py " + discord.__version__, flush=True)
         if greeting_attempted:
             return
         greeting_attempted = True
@@ -197,7 +197,7 @@ async def serve(token, owner_id):
             print("Verified owner DM channel ready.", flush=True)
             async with active:
                 poll_task = asyncio.create_task(poll_owner_dm())
-                followups = Followups(eva, inbox, owner_channel, active)
+                followups = LifeEngine(eva, inbox, owner_channel, active)
                 inbox.on_input = followups.on_input
                 followup_task = asyncio.create_task(followups.run())
                 chat_task = asyncio.create_task(run_inbox(eva, inbox, owner_channel, active, split_reply,
@@ -210,6 +210,7 @@ async def serve(token, owner_id):
                     await asyncio.sleep(2)
                 if greeting is None:
                     print("Startup greeting skipped: memory recovery or model worker busy.", flush=True)
+                    followups.after_reply()
                     return
                 await send_startup_greeting(eva, owner, greeting)
                 followups.after_reply()
@@ -235,7 +236,7 @@ async def serve(token, owner_id):
         await process_message(message)
 
     # Reuse the scheduler and database lifecycle, without binding an HTTP port.
-    async with eva.lifespan(eva.app):
+    async with eva.lifespan(eva.app, managed_life=True):
         async with client:
             try:
                 await client.start(token, reconnect=True)
