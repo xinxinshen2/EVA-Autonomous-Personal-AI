@@ -11,7 +11,7 @@ from skills.grass import grass
 from skills import router
 from skills.weather import weather
 
-from interruptible_chat import finish_thread, generate
+from core.interruptible_chat import finish_thread, generate
 
 MIN_DELAY = 5
 MAX_DELAY = 86400

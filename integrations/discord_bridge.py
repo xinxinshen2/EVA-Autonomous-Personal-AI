@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from collections import OrderedDict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "secrets" / "discord.json"
 
 
@@ -115,9 +115,9 @@ async def send_startup_greeting(eva, owner, greeting):
 
 async def serve(token, owner_id):
     import discord
-    import eva
-    from interruptible_chat import Inbox, run_inbox
-    from life_engine import LifeEngine
+    from core import eva
+    from core.interruptible_chat import Inbox, run_inbox
+    from core.life_engine import LifeEngine
 
     intents = discord.Intents.none()
     intents.guilds = True

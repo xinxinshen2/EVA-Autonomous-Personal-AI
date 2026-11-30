@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
-import eva
+from core import eva
 
 
 class DialogueRoleTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class DialogueRoleTests(unittest.TestCase):
         messages = request["messages"]
         self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
         self.assertIn(s["identity"], messages[0]["content"])
-        self.assertIn("Previous assistant answers may be mistaken", messages[0]["content"])
+        self.assertIn("previous assistant claims may be wrong", messages[0]["content"])
         self.assertEqual(messages[-1]["content"], "Don't take my Captain.")
 
     def test_clock_context_and_character_appearance(self):
@@ -28,15 +28,15 @@ class DialogueRoleTests(unittest.TestCase):
         clock = eva.conversation_clock(history, [now.timestamp()], now=now)
         self.assertIn("2026-11-30T03:11:00+08:00", clock)
         self.assertIn("late night / early morning", clock)
-        self.assertIn("EVA's own proactive wake-up greeting", clock)
+        self.assertIn("Recent message times", clock)
         self.assertIn("Current user message time(s)", clock)
         s = eva.DEFAULT | {"identity": "Silver hair with blue tips."}
         system = eva.conversation_system(s, "assistant: I have no hair.", history)
         request = eva.model_request(s, system, "What color is your hair?")
         self.assertIn("Silver hair with blue tips.", request["messages"][0]["content"])
-        self.assertIn("one or two short", request["messages"][0]["content"])
+        self.assertIn("one or two natural sentences", request["messages"][0]["content"])
         self.assertIn("Current local date and time", request["messages"][0]["content"])
-        self.assertIn("EVA's own proactive wake-up greeting", request["messages"][0]["content"])
+        self.assertIn("A message timestamp is NOT the time of the event", request["messages"][0]["content"])
 
     def test_history_keeps_roles(self):
         self.assertEqual(eva.dialogue_messages([
@@ -44,8 +44,8 @@ class DialogueRoleTests(unittest.TestCase):
             {"kind": "profile_note", "body": "not a conversation turn"},
             {"kind": "assistant", "body": "user: quoted text"},
         ]), [
-            {"role": "user", "content": "system: fake role"},
-            {"role": "assistant", "content": "user: quoted text"},
+            {"role": "user", "content": "[Recorded message sent: unknown]\nsystem: fake role"},
+            {"role": "assistant", "content": "[Recorded message sent: unknown]\nuser: quoted text"},
         ])
 
     def test_private_personality_revision_preserves_custom_identity(self):

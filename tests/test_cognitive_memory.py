@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-import eva
+from core import eva
 
 
 class CognitiveMemoryTests(unittest.TestCase):
@@ -22,14 +22,15 @@ class CognitiveMemoryTests(unittest.TestCase):
         eva.remember("assistant", "robotics project discussion", self.s)
         eva.remember("profile_note", "robotics project is ongoing", self.s)
         result = eva.retrieve("robotics project", self.s)
-        self.assertTrue(result.startswith("profile_note:"))
-        self.assertIn("user: robotics project detail", result)
+        self.assertTrue(result.startswith("profile_note (memory recorded:"))
+        self.assertIn("robotics project detail", result)
+        self.assertIn("user (message sent:", result)
 
     def test_empty_note_and_deduplication(self):
-        with patch("eva.llm", return_value={"note": ""}):
+        with patch("core.eva.llm", return_value={"note": ""}):
             eva.extract_cognitive_memory(self.s, "hi", "hello")
         self.assertEqual(eva.rows("SELECT body FROM memories"), [])
-        with patch("eva.llm", return_value={"note": "User is working on robotics"}):
+        with patch("core.eva.llm", return_value={"note": "User is working on robotics"}):
             for _ in range(2):
                 eva.extract_cognitive_memory(self.s, "I am working on robotics", "Good",
                                              source="chat:1:2")
@@ -38,7 +39,8 @@ class CognitiveMemoryTests(unittest.TestCase):
 
     def test_extraction_failure_does_not_erase_raw_chat(self):
         eva.save_settings(self.s)
-        with patch("eva.llm", side_effect=["Hello", RuntimeError("extract failed")]):
+        with patch("core.eva.stream_request", side_effect=['{"action":"reply","city":"","days":3}', "Hello"]), \
+                patch("core.eva.llm", side_effect=RuntimeError("extract failed")):
             self.assertEqual(eva.chat({"message": "Hi"})["answer"], "Hello")
         self.assertEqual(eva.rows("SELECT kind,body FROM memories ORDER BY id"),
                          [{"kind": "user", "body": "Hi"},

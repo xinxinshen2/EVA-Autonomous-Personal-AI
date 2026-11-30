@@ -123,3 +123,15 @@ For supported Qwen models, skill selection uses non-thinking structured output w
 ### Temporal context and recall
 
 Chat history and current inputs retain their original recorded message times, with elapsed seconds calculated by Python at inference preparation. Retrieved memory excerpts include their original recording timestamps, including archived records when available. Memory extraction distinguishes reported event time from message and memory recording time, and autonomous planning receives timestamped recent dialogue and notes. Current input records are excluded from historical retrieval. This is time-aware evidence for model reasoning, not a guarantee of exact event recall or model compliance. Existing memory records are not rewritten and no new memory schema is required.
+
+### Project layout
+
+- `core/`: application, conversation pipeline, autonomous life engine, and legacy follow-up module.
+- `memory/`: private and incremental cloud memory.
+- `integrations/`: external conversation adapters.
+- `skills/`: skill router, per-skill code and setup files.
+- `web/`: local web interface.
+- `setup/`: runtime setup and dependency lists.
+- `tests/`: development regression tests (not run during ordinary startup).
+
+Use the root `START_EVA.bat`, `START_WEB.bat` and `UPDATE_EVA.bat` as before. Existing local `data/`, `secrets/` and `.venv/` remain at the repository root; no migration of local private data is needed. The Grass extension path is unchanged.

@@ -9,7 +9,7 @@ import heapq
 import zlib
 from contextlib import closing
 
-import private_memory as pm
+from memory import private_memory as pm
 
 INDEX = "memory/v3/index.json"
 OBJECTS = "memory/v3/objects/"

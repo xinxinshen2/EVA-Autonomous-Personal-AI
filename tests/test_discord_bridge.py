@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, AsyncMock
 from threading import Lock
-from discord_bridge import load_config, allowed, split_reply, generate_greeting, send_startup_greeting
+from integrations.discord_bridge import load_config, allowed, split_reply, generate_greeting, send_startup_greeting
 
 
 class DiscordBridgeTests(unittest.TestCase):

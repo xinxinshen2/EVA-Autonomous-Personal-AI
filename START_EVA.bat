@@ -20,22 +20,22 @@ if errorlevel 1 (
 )
 .venv\Scripts\python.exe -m pip --version >nul 2>&1
 if errorlevel 1 goto pipfail
-.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -r setup\requirements.txt
 if errorlevel 1 goto fail
 echo Checking local AI runtime and models...
-.venv\Scripts\python.exe setup_ollama.py
+.venv\Scripts\python.exe -m setup.setup_ollama
 if errorlevel 1 goto fail
 if /i "%~1"=="web" goto web
 if exist "secrets\discord.json" goto discord
 :web
 start "" http://127.0.0.1:8765
-.venv\Scripts\python.exe -m uvicorn eva:app --host 127.0.0.1 --port 8765
+.venv\Scripts\python.exe -m uvicorn core.eva:app --host 127.0.0.1 --port 8765
 goto end
 :discord
 echo Starting EVA in private Discord mode. No browser or web server.
-.venv\Scripts\python.exe -m pip install -r requirements-discord.txt
+.venv\Scripts\python.exe -m pip install -r setup\requirements-discord.txt
 if errorlevel 1 goto fail
-.venv\Scripts\python.exe discord_bridge.py
+.venv\Scripts\python.exe -m integrations.discord_bridge
 if errorlevel 1 goto fail
 goto end
 :pipfail

@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import patch, Mock
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-import eva
-import private_memory as pm
+from core import eva
+from memory import private_memory as pm
 
 
 class FakeRemote:
@@ -135,7 +135,7 @@ class PrivateMemoryTests(unittest.TestCase):
         client.put.assert_not_called()
 
     def test_public_publisher_rejects_private_target(self):
-        with patch("eva.github_token") as auth:
+        with patch("core.eva.github_token") as auth:
             with self.assertRaises(ValueError):
                 eva.publish_discovery({"id": "hn:123"}, eva.settings() | {"repo": self.remote.repo})
             auth.assert_not_called()

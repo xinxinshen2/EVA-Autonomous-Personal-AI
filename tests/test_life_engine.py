@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import eva
-from interruptible_chat import Inbox
-from life_engine import LifeEngine, context, parse_decision, save_discovery, record_message
+from core import eva
+from core.interruptible_chat import Inbox
+from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message
 
 
 class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -85,7 +85,7 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 cancelled.set()
 
-        with patch("life_engine.generate", side_effect=fake_generate):
+        with patch("core.life_engine.generate", side_effect=fake_generate):
             task = asyncio.create_task(self.worker.infer(0, lambda e: {"test": True}))
             await asyncio.wait_for(entered.wait(), 1)
             self.inbox.add(100, "interrupt")

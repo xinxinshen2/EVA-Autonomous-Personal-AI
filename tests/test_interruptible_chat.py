@@ -5,8 +5,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import eva
-from interruptible_chat import Inbox, generate_current, pause_requested, record_inputs, run_inbox, discord_message_timestamp
+from core import eva
+from core.interruptible_chat import Inbox, generate_current, pause_requested, record_inputs, run_inbox, discord_message_timestamp
 
 
 class Channel:
@@ -37,7 +37,7 @@ class InterruptibleTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 cancelled.set()
 
-        with patch("interruptible_chat.generate", side_effect=fake_generate):
+        with patch("core.interruptible_chat.generate", side_effect=fake_generate):
             task = asyncio.create_task(generate_current(eva, inbox, batch, {}))
             await asyncio.wait_for(started.wait(), 2)
             inbox.add(2, "second")
@@ -69,9 +69,9 @@ class InterruptibleTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(eva, "DATA", Path(tmp)), \
                 patch.dict(eva.STATE, {"sync_status": "not synced", "activity": "idle"}), \
-                patch("interruptible_chat.prepare", side_effect=fake_prepare), \
-                patch("interruptible_chat.generate", side_effect=fake_generate), \
-                patch("interruptible_chat.extract"):
+                patch("core.interruptible_chat.prepare", side_effect=fake_prepare), \
+                patch("core.interruptible_chat.generate", side_effect=fake_generate), \
+                patch("core.interruptible_chat.extract"):
             task = asyncio.create_task(run_inbox(eva, inbox, channel, asyncio.Lock(), lambda s: [s]))
             try:
                 inbox.add(100, "first")

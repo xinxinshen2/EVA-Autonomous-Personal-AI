@@ -88,7 +88,7 @@ def ensure_models(cli, env, models):
 
 
 def main():
-    import eva
+    from core import eva
     s = eva.settings()
     env = os.environ.copy()
     env["OLLAMA_HOST"] = "127.0.0.1:11434"

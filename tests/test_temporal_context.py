@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import eva
+from core import eva
 
 
 class TemporalContextTests(unittest.TestCase):

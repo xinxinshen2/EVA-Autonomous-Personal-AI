@@ -5,9 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-import eva
-import cloud_memory as cm
-import private_memory as pm
+from core import eva
+from memory import cloud_memory as cm
+from memory import private_memory as pm
 
 
 class Remote:

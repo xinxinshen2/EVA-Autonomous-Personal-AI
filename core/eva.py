@@ -2,8 +2,7 @@
 import json
 import asyncio
 import queue
-import private_memory
-import cloud_memory
+from memory import private_memory, cloud_memory
 from contextlib import closing
 import math
 import os
@@ -22,7 +21,7 @@ import jwt
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("EVA_DATA_DIR", ROOT / "data"))
 LOCAL_PEM = ROOT / "secrets" / "eva-private-key.pem"
 OWNER_APP_ID = "5979598"
@@ -692,7 +691,7 @@ async def local_only(request: Request, call_next):
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return (ROOT / "index.html").read_text(encoding="utf-8")
+    return (ROOT / "web" / "index.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/character/avatar")

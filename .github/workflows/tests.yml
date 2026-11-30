@@ -12,6 +12,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -r requirements.txt
-      - run: python -m compileall -q eva.py private_memory.py tests
+      - run: python -m pip install -r setup/requirements.txt
+      - run: python -m compileall -q core memory integrations setup skills tests
       - run: python -m unittest discover -s tests -v

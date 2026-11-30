@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-import eva
+from core import eva
 
 
 class EvaTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class EvaTests(unittest.TestCase):
     def test_public_source_identifier(self):
         self.assertTrue(eva.ARXIV_ID.fullmatch("2611.12345v1"))
         self.assertFalse(eva.ARXIV_ID.fullmatch("../../private"))
-        with patch("eva.github_token") as auth:
+        with patch("core.eva.github_token") as auth:
             with self.assertRaises(ValueError):
                 eva.publish_discovery({"id": "../../private"}, eva.settings())
             auth.assert_not_called()

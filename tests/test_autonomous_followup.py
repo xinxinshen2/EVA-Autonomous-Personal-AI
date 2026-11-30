@@ -4,8 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from autonomous_followup import Followups, parse_plan, parse_message, MAX_UNANSWERED
-from interruptible_chat import Inbox
+from core.autonomous_followup import Followups, parse_plan, parse_message, MAX_UNANSWERED
+from core.interruptible_chat import Inbox
 
 
 def plan(delay=5):
@@ -102,8 +102,8 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 cancelled.set()
 
-        with patch("autonomous_followup.prepare_request", return_value={ "test": True }), \
-                patch("autonomous_followup.generate", side_effect=fake_generate):
+        with patch("core.autonomous_followup.prepare_request", return_value={ "test": True }), \
+                patch("core.autonomous_followup.generate", side_effect=fake_generate):
             task = asyncio.create_task(worker.infer(0, "plan", 0))
             await asyncio.wait_for(started.wait(), 1)
             inbox.add(1, "interrupt")
