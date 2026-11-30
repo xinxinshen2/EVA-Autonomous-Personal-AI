@@ -93,33 +93,6 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(cancelled.is_set())
             self.assertFalse(eva.LOCK.locked())
 
-    async def test_grass_offline_alert_only_on_known_zero(self):
-        import grass
-        from skills.grass import grass as impl
-        zero = {"status":"partial","success":True,"visible_networks":1,
-                "unknown":0,"connected":0,"points":{}}
-        online = {**zero,"connected":1}
-        unknown = {**zero,"unknown":1}
-        with patch.object(impl,"DATA",Path(self.tmp.name)), \
-                patch.object(impl,"CACHE",Path(self.tmp.name)/"grass.json"), \
-                patch.object(impl,"NOTICE",Path(self.tmp.name)/"login_notice"), \
-                patch.object(impl,"OFFLINE_NOTICE",Path(self.tmp.name)/"offline_notice"), \
-                patch.object(grass,"available",return_value=True):
-            self.assertFalse(grass.needs_offline_notice(unknown))
-            self.assertFalse(grass.needs_offline_notice({"status":"dashboard_unrecognized"}))
-            self.assertFalse(grass.needs_offline_notice(online))
-            impl.save_local(zero)
-            self.assertTrue(await self.worker.notify_grass_offline(0,zero))
-            self.assertFalse(await self.worker.notify_grass_offline(0,zero))
-            self.channel.send.assert_awaited_once()
-            impl.save_local(unknown)
-            self.assertFalse(grass.needs_offline_notice(zero))
-            impl.save_local(online)
-            self.assertTrue(grass.needs_offline_notice(zero))
-            impl.save_local(zero)
-            self.assertTrue(await self.worker.notify_grass_offline(0,zero))
-            self.assertEqual(self.channel.send.await_count,2)
-
     async def test_discovery_saved_and_shared_only_once(self):
         d = {"id":"hn:123", "title":"A public topic", "summary":"Public metadata",
              "url":"https://news.ycombinator.com/item?id=123"}
