@@ -207,6 +207,8 @@ def check_default():
 def wants_check(message):
     if not isinstance(message,str):
         return False
+    if re.search(r"天气API|天气功能|天气技能|weather API|weather skill|weather code", message, re.I):
+        return False
     return bool(re.search(r"天气|氣溫|气温|降雨|下雨|雷雨|会不会雨|會不會雨|天氣|temperature|weather|forecast|will it rain|rain chance",message,re.I))
 
 
@@ -230,7 +232,7 @@ def city_from_message(message):
         city=m.group(1).strip(" ,")
         city=re.sub(r"^(?:EVA[, ]*|what(?:'s| is) the |check |tell me |how is |today in |帮我看看|帮我查一下|帮我查|查询|查看|看看|今天|明天|后天|现在|今晚)+","",city,flags=re.I).strip(" ,")
         city=re.sub(r"(?:今天|明天|后天|现在|今晚|的)$","",city).strip()
-        if city and city.lower() not in {"the","today","tomorrow","local","current","my","主人","我们","我这里","这里","什么","怎么样"}:
+        if city and city.lower() not in {"the","today","tomorrow","local","current","my","what is the","what's the","how is the","what is","what's","how is","主人","我们","我这里","这里","什么","怎么样","当地","本地"}:
             try:
                 return clean_city(city)
             except ValueError:
@@ -269,7 +271,7 @@ def format_result(obj,message=""):
            (f'Now: {cond(cur)}, {shown(cur["temperature_c"],"°C")}, feels like {shown(cur["feels_like_c"],"°C")}.'
             if english else f'目前{cond(cur)}，{shown(cur["temperature_c"],"°C")}，体感 {shown(cur["feels_like_c"],"°C")}。')]
     for day in obj["forecast"]:
-        lines.append(f'{day["date"]}: {cond(day)}, {shown(day["low_c"],"°C")}–{shown(day["high_c"],"°C")}, '+("rain chance " if english else "当日最高降水概率 ")+shown(day["rain_probability_pct"],"%"))
+        lines.append(f'{day["date"]}: {cond(day)}, {shown(day["low_c"],"°C")}–{shown(day["high_c"],"°C")}, '+("daily maximum precipitation probability " if english else "当日最高降水概率 ")+shown(day["rain_probability_pct"],"%"))
     if obj.get("next_hours"):
         hours=", ".join(h["time"][11:16]+" "+shown(h["rain_probability_pct"],"%") for h in obj["next_hours"])
         lines.append(("Upcoming hourly precipitation probability: " if english else "未来几小时降水概率：")+hours)
@@ -294,6 +296,7 @@ def main():
             if not place:
                 raise ValueError("City not found")
             write_local(CONFIG,{"city":city})
+            CACHE.unlink(missing_ok=True)
             print(json.dumps({"status":"ok","default_city":place["name"]},ensure_ascii=False))
             return 0
         except (OSError,ValueError,TypeError,AttributeError):
