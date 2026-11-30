@@ -217,6 +217,7 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint, forced_act
         "preferences, not a new invented user fact. Chat and share are short natural messages. "
         "For share choose an actual unshared discovery ID and summarize only supplied metadata; "
         "do not imply you read a full article. A source link is appended by the program. "
+        "The hint is a brief internal reason (at most one sentence), not a message to the owner. "
         "Choose a useful next wake-up delay in seconds, 5 to 86400. Longer rest is appropriate "
         "when no action is useful. Return one JSON object with action, delay_seconds, hint "
         "and only the fields needed: topic and optionally message for explore, message for chat/share, discovery_id "
@@ -759,8 +760,8 @@ class LifeEngine:
         await self.channel.send(task["report"])
         # Commit only after Discord acknowledges delivery. Preserve report in
         # the normal dialogue history, then remove the active task.
-        await finish_thread(record_message, self.eva, task["report"])
-        await finish_thread(tm.finish, self.eva, task["id"])
+        if not await finish_thread(tm.finish, self.eva, task["id"]):
+            return False
         log("MEMORY", f"Owner task {task['id']} delivered.")
         return True
 
@@ -816,7 +817,7 @@ class LifeEngine:
         task = await finish_thread(tm.next_task, eva, manual)
         if task and task["status"] == "ready":
             return await self.locked(epoch, self.deliver_task_result, task)
-        if task and cfg is None:
+        if cfg is None and await finish_thread(tm.pending, eva):
             log("WARNING", "Owner research task requires Gemini; not substituting unrelated exploration.")
             return False
         if cfg is not None:
@@ -935,6 +936,7 @@ class LifeEngine:
         if immediate_phase:
             delay, hint = 0, ""
             log("LIFE", "Session just started; choosing first activity now." if immediate_phase == "startup"
+                else "Pending owner task; reconsidering now." if immediate_phase == "wake"
                 else "Manual wake; choosing an activity now." if forced_action is None
                 else "Manual wake; owner-selected action " + forced_action + " (cooldown bypass).")
         else:
