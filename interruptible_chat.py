@@ -6,7 +6,7 @@ from collections import OrderedDict
 
 import httpx
 import grass
-from skills.weather import weather
+from skills import router
 
 
 class Inbox:
@@ -190,23 +190,25 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                         print("Owner requested a pause; waiting for the next message.", flush=True)
                         break
                     async with channel.typing():
-                        merged = "\n".join(text for _, text in batch)[-6500:]
-                        weather_query = weather.wants_check(merged)
-                        grass_query = grass.wants_check(merged) and not weather_query
-                        if weather_query:
-                            s, history, prompt = eva.settings(), [], merged
-                            weather_obj = await finish_thread(weather.query, merged)
-                            answer = weather.format_result(weather_obj, merged)
-                        elif grass_query:
-                            # The exact read-only tool is selected for an explicit Grass status request.
-                            s, history, prompt = eva.settings(), [], merged
-                            obj = await finish_thread(grass.check_status)
-                            answer = grass.format_result(obj)
-                        else:
-                            s, history, prompt, request = await finish_thread(prepare, eva, batch, ids)
-                            if not inbox.is_current(batch):
-                                continue
-                            answer = await generate_current(eva, inbox, batch, request)
+                        s, history, prompt, request = await finish_thread(prepare, eva, batch, ids)
+                        turn = router.Turn(request)
+                        answer = None
+                        while inbox.is_current(batch):
+                            draft = await generate_current(eva, inbox, batch, turn.request)
+                            if draft is None or not inbox.is_current(batch):
+                                break
+                            finished, value = turn.accept(draft)
+                            if finished:
+                                answer = value
+                                break
+                            if value is not None:
+                                print("Skill call: " + value[0], flush=True)
+                                # Finish bounded read-only I/O; discard the result if the
+                                # owner has sent a new message before it completes.
+                                data = await finish_thread(router.execute, value)
+                                if not inbox.is_current(batch):
+                                    break
+                                turn.add(value, data)
                         if answer is None or not inbox.is_current(batch):
                             print("New owner message: superseded draft discarded; regenerating.", flush=True)
                             continue
@@ -225,11 +227,9 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                         reply_id = await finish_thread(save_delivered, eva, s, ids, delivered)
                     print("Owner DM reply sent.", flush=True)
                     if reply_id is not None:
-                        if grass_query:
-                            # Do not extract account status into cognitive memory.
-                            if grass.needs_login_notice(obj):
-                                await finish_thread(grass.mark_login_notified)
-                        elif not weather_query:
+                        if turn.grass_login_notice():
+                            await finish_thread(grass.mark_login_notified)
+                        if not turn.records:
                             await finish_thread(extract, eva, s, ids, reply_id,
                                             prompt, "".join(delivered), history)
                         if after_reply is not None and not inbox.pending:
