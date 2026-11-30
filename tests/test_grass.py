@@ -61,6 +61,14 @@ class GrassTests(unittest.TestCase):
         self.assertTrue(grass.wants_check("EVA 帮我看看 Grass 设备"))
         self.assertFalse(grass.wants_check("hello"))
 
+    def test_simple_grass_reply(self):
+        answer = grass.format_result(grass.result("partial", visible_networks=4,
+            connected=0, unknown=4, points={"epoch_network_points":12.506}))
+        self.assertIn("可见网络：4", answer)
+        self.assertIn("在线数量尚未确认", answer)
+        self.assertIn("12.506", answer)
+        self.assertNotIn("在线 0", answer)
+
     def test_extension_result_rebuilt_without_private_fields(self):
         obj = grass.validate_extension_result({"status":"partial", "points":{"today_points":25},
             "networks":[{"status":"connected","network_score":95,"uptime_points":30,
