@@ -164,10 +164,21 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
     # Keep bounded data valid JSON, prioritize activity timings and available choices.
     data["phase"] = phase
     data["previous_intention"] = hint[:300]
-    data["instruction"] = ("Plan a future wake-up, not an immediate action. The action is only "
-        "a possible intention; choose when to reconsider it." if phase == "plan" else
-        "The chosen wake-up time has arrived. Choose one action to perform now, then choose "
-        "how long to wait before deciding again. You may change the previous intention.")
+    if phase == "startup":
+        data["instruction"] = (
+            "Your EVA process has just started. This is a real session-start event, not a user "
+            "message or a command to greet. The computer may already have been running. "
+            "Choose one allowed activity to perform now and the next wake delay. "
+            "You may greet the owner if you genuinely choose chat, or choose any other allowed "
+            "activity, including rest. A greeting is optional. Do not claim activity while offline."
+        )
+    elif phase == "plan":
+        data["instruction"] = ("Plan a future wake-up, not an immediate action. The action is only "
+                               "a possible intention; choose when to reconsider it.")
+    else:
+        data["instruction"] = ("The chosen wake-up time has arrived. Choose one action to perform now, "
+                               "then choose how long to wait before deciding again. You may change "
+                               "the previous intention.")
     prompt = json.dumps(data, ensure_ascii=False)
     while len(prompt) > 6200:
         removable = max(("recent_dialogue", "recent_discoveries", "unshared_discoveries", "private_notes"),
@@ -238,10 +249,19 @@ class LifeEngine:
         self.changed = asyncio.Event()
         self.epoch = 0
         self.ready = False
+        self.startup_pending = False
         self.started = time.time()
         self.last_explore_attempt = eva.STATE.get("life_last_explore", 0)
 
+    def start(self):
+        """Request one immediate autonomous startup decision, unless user input has priority."""
+        if not self.inbox.pending:
+            self.startup_pending = True
+            self.ready = True
+            self.changed.set()
+
     def on_input(self):
+        self.startup_pending = False
         self.epoch += 1
         self.ready = False
         self.changed.set()
@@ -457,19 +477,32 @@ class LifeEngine:
 
     async def session(self, epoch):
         eva = self.eva
-        raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, "plan", "")
-        decision = parse_decision(raw) if raw else None
-        delay = decision["delay_seconds"] if decision else RETRY_DELAY
-        hint = (decision["action"] + ": " + decision["hint"]) if decision else ""
-        if decision:
-            log("DECISION", f"Life plan: {decision['action']}; reconsider in {delay}s; {decision['hint']}")
+        startup = self.startup_pending
+        self.startup_pending = False
+        if not self.valid(epoch) or not eva.settings().get("life_engine", True):
+            return
+        if startup:
+            delay, hint = 0, ""
+            log("LIFE", "Session just started; choosing first activity now.")
         else:
-            log("WARNING", f"Life plan invalid; retry in {delay}s")
+            raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, "plan", "")
+            decision = parse_decision(raw) if raw else None
+            delay = decision["delay_seconds"] if decision else RETRY_DELAY
+            hint = (decision["action"] + ": " + decision["hint"]) if decision else ""
+            if decision:
+                log("DECISION", f"Life plan: {decision['action']}; reconsider in {delay}s; {decision['hint']}")
+            else:
+                log("WARNING", f"Life plan invalid; retry in {delay}s")
         while self.valid(epoch) and eva.settings().get("life_engine", True):
             eva.STATE["life_intention"] = hint
-            if not await self.wait_until(epoch, delay):
-                return
-            raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, "wake", hint)
+            if startup:
+                phase = "startup"
+                startup = False
+            else:
+                if not await self.wait_until(epoch, delay):
+                    return
+                phase = "wake"
+            raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, phase, hint)
             if not self.valid(epoch):
                 return
             decision = parse_decision(raw) if raw else None

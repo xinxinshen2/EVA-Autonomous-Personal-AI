@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from core import eva
 from core.interruptible_chat import Inbox
-from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message
+from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision
 
 
 class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -67,6 +67,41 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         eva.save_settings(eva.settings() | {"life_exploration": True})
         _, _, data, _ = context(eva, self.worker.started, time.time())
         self.assertNotIn("explore", data["allowed_actions"])
+
+    def test_startup_context_does_not_require_greeting(self):
+        request = prepare_decision(eva, self.worker.started, 0, "startup", "")
+        data = json.loads(request["messages"][-1]["content"])
+        self.assertEqual(data["phase"], "startup")
+        self.assertIn("not a user message", data["instruction"])
+        self.assertIn("A greeting is optional", data["instruction"])
+        self.assertIn("rest", data["allowed_actions"])
+
+    async def test_startup_can_act_immediately_without_greeting(self):
+        self.worker.start()
+        decision = '{"action":"rest","delay_seconds":120,"hint":"quiet"}'
+        with patch.object(self.worker, "infer", new_callable=AsyncMock, return_value=decision) as infer, \
+                patch.object(self.worker, "execute", new_callable=AsyncMock, return_value=True) as execute, \
+                patch.object(self.worker, "wait_until", new_callable=AsyncMock, return_value=False) as wait:
+            await self.worker.session(0)
+            self.assertEqual(infer.await_args.args[-2], "startup")
+            self.assertEqual(execute.await_args.args[1]["action"], "rest")
+            wait.assert_awaited_once_with(0, 120)
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.worker.startup_pending)
+
+    async def test_startup_chat_is_optional_model_action(self):
+        self.worker.start()
+        decision = '{"action":"chat","delay_seconds":120,"message":"hello"}'
+        with patch.object(self.worker, "infer", new_callable=AsyncMock, return_value=decision), \
+                patch.object(self.worker, "wait_until", new_callable=AsyncMock, return_value=False):
+            await self.worker.session(0)
+        self.channel.send.assert_awaited_once_with("hello")
+
+    async def test_user_input_takes_priority_over_startup(self):
+        self.worker.start()
+        self.inbox.add(100, "new input")
+        self.assertFalse(self.worker.startup_pending)
+        self.assertFalse(self.worker.valid(0))
 
     async def test_new_input_invalidates_timer(self):
         task = asyncio.create_task(self.worker.wait_until(0, 600))
