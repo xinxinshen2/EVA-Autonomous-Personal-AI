@@ -35,14 +35,26 @@ class DiscordBridgeTests(unittest.TestCase):
         msg.author.bot = True
         self.assertFalse(allowed(msg, 42))
 
-    def test_wake_command_is_exact_and_consumed(self):
+    def test_wake_commands_are_consumed_not_added_to_chat(self):
         life = Mock()
         self.assertFalse(handle_control_message("please !wake", life))
-        self.assertFalse(handle_control_message("!wake now", life))
+        self.assertTrue(handle_control_message("!wake now", life))
+        self.assertTrue(handle_control_message("!wake explore extra", life))
         life.wake_now.assert_not_called()
         self.assertTrue(handle_control_message(" !wake ", life))
         life.wake_now.assert_called_once_with()
         self.assertTrue(handle_control_message("!wake", None))
+
+    def test_wake_action_aliases(self):
+        for command, action in (("!wake explore", "explore"), ("!wake CHAT", "chat"),
+                                ("!wake rest", "rest"), ("!wake reflect", "reflect"),
+                                ("!wake share", "share"), ("!wake grass", "grass_check"),
+                                ("!wake grass_check", "grass_check"), ("!wake weather", "weather_check"),
+                                ("!wake weather_check", "weather_check")):
+            with self.subTest(command=command):
+                life = Mock()
+                self.assertTrue(handle_control_message(command, life))
+                life.wake_now.assert_called_once_with(action)
 
     def test_long_reply(self):
         body = "你好😀" * 1000
