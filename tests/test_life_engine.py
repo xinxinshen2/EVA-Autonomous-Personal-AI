@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from core import eva
 from core.interruptible_chat import Inbox
-from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision
+from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation
 
 
 class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -144,6 +144,29 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.inbox.add(100, "new message")
         self.assertFalse(await asyncio.wait_for(task, 1))
         self.assertEqual(eva.STATE["life_next_wake"], 0)
+
+    def test_evaluation_has_trusted_runtime_clock(self):
+        request = prepare_evaluation(eva, "local AI", {"title": "Example 2026 paper"})
+        system = request["messages"][0]["content"]
+        self.assertIn("Current local date and time:", system)
+        self.assertIn("Current calendar year:", system)
+        self.assertIn("Evaluate this public source metadata", system)
+        self.assertTrue(request["think"])
+
+    async def test_invalid_thinking_json_retries_once(self):
+        with patch("core.life_engine.generate", new_callable=AsyncMock,
+                   side_effect=["", '{"action":"rest","delay_seconds":120}']) as generate:
+            result = await self.worker.infer(0, lambda e: {"format":"json","think":True,"options":{}})
+            self.assertEqual(json.loads(result)["action"], "rest")
+            self.assertEqual(generate.await_count, 2)
+            self.assertFalse(generate.await_args.args[1]["think"])
+
+    async def test_invalid_json_after_retry_is_rejected(self):
+        with patch("core.life_engine.generate", new_callable=AsyncMock,
+                   side_effect=["", "not JSON"]) as generate:
+            result = await self.worker.infer(0, lambda e: {"format":"json","think":True,"options":{}})
+            self.assertIsNone(result)
+            self.assertEqual(generate.await_count, 2)
 
     async def test_cancellable_decision(self):
         entered, cancelled = asyncio.Event(), asyncio.Event()

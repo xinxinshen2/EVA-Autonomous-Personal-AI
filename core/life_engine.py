@@ -159,7 +159,7 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
         "and only the fields needed: topic for explore, message for chat/share, discovery_id "
         "for share, reflection for reflect. Use the user's language for message/reflection.\n"
         "Configured character:\n" + str(s.get("identity") or "")[:1200] +
-        "\n" + eva.conversation_clock() + "\n" + eva.TIME_RULE +
+        "\n" + eva.TIME_RULE +
         "\nExplicit profile: " + str(s.get("profile") or "")[:200])
     # Keep bounded data valid JSON, prioritize activity timings and available choices.
     data["phase"] = phase
@@ -356,7 +356,7 @@ class LifeEngine:
                                     if not task.done():
                                         task.cancel()
                                 await asyncio.gather(draft, interrupt, return_exceptions=True)
-                            if request.get("think") is not True:
+                            if not request.get("format") and request.get("think") is not True:
                                 return raw
                             try:
                                 obj = json.loads(raw)
@@ -365,7 +365,10 @@ class LifeEngine:
                                 valid_json = False
                             if valid_json:
                                 return raw
-                            log("WARNING", "Life inference: invalid JSON; retrying without thinking.")
+                            if attempt or request.get("think") is not True:
+                                log("ERROR", "Life inference: invalid JSON; no retry remaining.")
+                                return None
+                            log("RETRY", "Life inference: invalid JSON; retrying without thinking.")
                             request = {**request, "think": False,
                                        "options": {**request["options"], "num_predict": 768}}
                         return None

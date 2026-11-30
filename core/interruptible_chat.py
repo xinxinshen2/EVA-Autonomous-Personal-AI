@@ -7,7 +7,8 @@ from collections import OrderedDict
 import httpx
 from skills.grass import grass
 from skills import router
-from core.console_log import ThinkingLog, log
+from core.console_log import ThinkingLog, log, log_generation_end
+from core.model_context import refresh_request_clock
 
 
 class Inbox:
@@ -112,6 +113,8 @@ def prepare(eva, batch, ids):
 async def generate(eva, request, label="chat"):
     """Cancellation closes the streaming HTTP request, rather than killing a thread."""
     parts, size, done = [], 0, False
+    request = refresh_request_clock(request)
+    final_event = None
     with ThinkingLog(request.get("think") is True, label) as thinking:
         async with httpx.AsyncClient(timeout=240, trust_env=False) as client:
             async with client.stream("POST", eva.OLLAMA + "/api/chat", json=request) as response:
@@ -133,7 +136,9 @@ async def generate(eva, request, label="chat"):
                     parts.append(token)
                     if event.get("done") is True:
                         done = True
+                        final_event = event
                         break
+    log_generation_end(final_event, request, label)
     answer = "".join(parts).strip()
     if not done or (not answer and not request.get("format")):
         raise ValueError("Incomplete or empty response.")

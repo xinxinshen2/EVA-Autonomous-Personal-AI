@@ -11,6 +11,7 @@ import time
 from skills.grass import grass
 from skills.weather import weather
 from core.console_log import log
+from core.model_context import with_clock, strip_clock
 
 MAX_CALLS = 2
 SKILLS = {
@@ -134,8 +135,8 @@ def decision_request(base, retry=False):
         recent.append({"speaker":m["role"],"text":str(m.get("content",""))[:400]})
     latest=str(turns[-1].get("content",""))[-3500:] if turns else ""
     out["messages"]=[
-        {"role":"system","content":DECISION_RULE+(
-            "\nThe previous decision was invalid. Return exactly the required JSON object." if retry else "")},
+        {"role":"system","content":with_clock(DECISION_RULE+(
+            "\nThe previous decision was invalid. Return exactly the required JSON object." if retry else ""))},
         {"role":"user","content":json.dumps({"recent_dialogue":recent,"latest_user":latest},ensure_ascii=False)}
     ]
     out["format"]=copy.deepcopy(DECISION_SCHEMA)
@@ -201,9 +202,9 @@ def answer_request(base, records):
     payload=json.dumps(records,ensure_ascii=False,allow_nan=False,separators=(",",":"))
     if len(payload)>9000:
         raise ValueError("Skill result too large")
-    out["messages"][0]["content"]=(
+    out["messages"][0]["content"]=with_clock(
         rule+"\nActual skill results for THIS turn (empty means no calls):\n"+payload+
-        "\n\n"+out["messages"][0]["content"])
+        "\n\n"+strip_clock(out["messages"][0]["content"]))
     return out
 
 
@@ -253,12 +254,12 @@ class Turn:
     def select(self,text):
         calls=parse_decision(text)
         if calls is None:
-            log("WARNING", "Skill decision: invalid structured output")
             if not self.retried:
                 self.retried=True
                 self.request=decision_request(self.base,retry=True)
-                log("WARNING", "Skill selector: retrying structured selection")
+                log("RETRY", "Skill selector: invalid structured output; retrying selection")
                 return False
+            log("ERROR", "Skill selector: invalid structured output after retry; no skill executed.")
             self.records.append({"skill":"unknown","arguments":{},"result":{"status":"invalid_skill_command"}})
             calls=[]
         self.calls=calls

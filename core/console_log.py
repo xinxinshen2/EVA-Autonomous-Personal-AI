@@ -5,7 +5,8 @@ import sys
 import threading
 
 COLORS = {"THINKING": "38;2;240;210;255", "DECISION": "96", "SKILL": "93",
-          "RESULT": "92", "WARNING": "91", "LIFE": "94"}
+          "RESULT": "92", "WARNING": "38;2;255;181;85", "RETRY": "38;2;255;181;85",
+          "ERROR": "91", "LIFE": "94", "MODEL": "94"}
 RESET = "\x1b[0m"
 _LOCK = threading.RLock()
 # Remove terminal control characters from untrusted model/provider text.
@@ -56,6 +57,20 @@ def log(kind, message):
                 encoding = getattr(stream, "encoding", None) or "ascii"
                 print(line.encode(encoding, errors="replace").decode(encoding),
                       file=stream, flush=True)
+
+
+def log_generation_end(event, request, label):
+    """Log only allowlisted completion metadata; never the response body."""
+    event = event if isinstance(event, dict) else {}
+    raw_reason = event.get("done_reason")
+    reason = raw_reason if raw_reason in ("stop", "length", "load", "unload") else "unknown"
+    count = event.get("eval_count")
+    budget = request.get("options", {}).get("num_predict")
+    count_text = str(count) if type(count) is int and count >= 0 else "unknown"
+    budget_text = str(budget) if type(budget) is int else "unknown"
+    detail = ("; generation limit reported by Ollama" if reason == "length" else "")
+    log("MODEL", f"{label}: done_reason={reason}; generated_tokens={count_text}; "
+        f"num_predict={budget_text}{detail}")
 
 
 class ThinkingLog:
