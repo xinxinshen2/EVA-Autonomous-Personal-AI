@@ -69,6 +69,34 @@ class GeminiTests(unittest.TestCase):
                 gemini.ask(cfg,tmp,"More?")
             self.assertEqual(post.call_count,1)
 
+    def test_followup_requires_both_string_fields(self):
+        self.assertIsNone(gemini.parse_followup({"next_question":""}))
+        self.assertIsNone(gemini.parse_followup({"next_question":False,"knowledge":""}))
+        self.assertEqual(gemini.parse_followup({"next_question":" ","knowledge":" note "}),
+                         {"next_question":"","knowledge":"note"})
+        self.assertEqual(set(gemini.followup_schema()["required"]), {"next_question","knowledge"})
+
+    def test_memory_log_is_based_on_save_result(self):
+        eva = Mock()
+        eva.settings.return_value = {}
+        eva.remember.return_value = 42
+        with patch.object(gemini,"log") as log:
+            self.assertTrue(gemini.save_note(eva,"topic","useful note",{"sources":[]}))
+            self.assertIn("id=42", log.call_args.args[1])
+            self.assertFalse(gemini.save_note(eva,"topic","",{}))
+            self.assertIn("nothing saved", log.call_args.args[1])
+            eva.remember.assert_called_once()
+            eva.remember.return_value = None
+            self.assertFalse(gemini.save_note(eva,"topic","another note",{}))
+            self.assertIn("not saved", log.call_args.args[1])
+
+    def test_console_credential_redaction(self):
+        key = "AQ.abcdefghijklmnop"
+        self.assertNotIn(key, gemini.console_text("response: "+key))
+        self.assertNotIn("customSecret", gemini.console_text("customSecret", "customSecret"))
+        with self.assertRaises(gemini.GeminiError):
+            gemini.safe_question(key)
+
     def test_private_identifier(self):
         with self.assertRaises(gemini.GeminiError):
             gemini.safe_question("email person@example.com")
