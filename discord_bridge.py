@@ -117,6 +117,7 @@ async def serve(token, owner_id):
     import discord
     import eva
     from interruptible_chat import Inbox, run_inbox
+    from autonomous_followup import Followups
 
     intents = discord.Intents.none()
     intents.guilds = True
@@ -128,6 +129,7 @@ async def serve(token, owner_id):
     owner_channel = None
     poll_task = None
     chat_task = None
+    followup_task = None
     inbox = Inbox()
     cursor = discord.utils.time_snowflake(datetime.now(timezone.utc), high=True)
     seen = OrderedDict()
@@ -178,9 +180,9 @@ async def serve(token, owner_id):
 
     @client.event
     async def on_ready():
-        nonlocal greeting_attempted, owner_channel, poll_task, chat_task
+        nonlocal greeting_attempted, owner_channel, poll_task, chat_task, followup_task
         print("EVA Discord connected. Owner-only DMs. No web server.", flush=True)
-        print("Discord bridge: interruptible chat + gateway/history fallback; discord.py " + discord.__version__, flush=True)
+        print("Discord bridge: interruptible chat + autonomous follow-ups + gateway/history fallback; discord.py " + discord.__version__, flush=True)
         if greeting_attempted:
             return
         greeting_attempted = True
@@ -195,7 +197,11 @@ async def serve(token, owner_id):
             print("Verified owner DM channel ready.", flush=True)
             async with active:
                 poll_task = asyncio.create_task(poll_owner_dm())
-                chat_task = asyncio.create_task(run_inbox(eva, inbox, owner_channel, active, split_reply))
+                followups = Followups(eva, inbox, owner_channel, active)
+                inbox.on_input = followups.on_input
+                followup_task = asyncio.create_task(followups.run())
+                chat_task = asyncio.create_task(run_inbox(eva, inbox, owner_channel, active, split_reply,
+                                                          after_reply=followups.after_reply))
                 greeting = None
                 for attempt in range(120):
                     greeting = await asyncio.to_thread(generate_greeting, eva)
@@ -206,6 +212,7 @@ async def serve(token, owner_id):
                     print("Startup greeting skipped: memory recovery or model worker busy.", flush=True)
                     return
                 await send_startup_greeting(eva, owner, greeting)
+                followups.after_reply()
             print("EVA startup greeting sent to configured owner.", flush=True)
         except discord.Forbidden:
             print("Startup greeting blocked. Open a DM with EVA and check Discord privacy settings.", flush=True)
@@ -233,7 +240,7 @@ async def serve(token, owner_id):
             try:
                 await client.start(token, reconnect=True)
             finally:
-                tasks = [task for task in (poll_task, chat_task) if task is not None]
+                tasks = [task for task in (poll_task, chat_task, followup_task) if task is not None]
                 for task in tasks:
                     task.cancel()
                 if tasks:
