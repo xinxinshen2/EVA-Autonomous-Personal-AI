@@ -250,8 +250,11 @@ def model_request(s, system, prompt, structured=False, stream=False, history=(),
     return request
 
 
-def llm(s, system, prompt, structured=False, history=(), reasoning=False):
+def llm(s, system, prompt, structured=False, history=(), reasoning=False, schema=None):
     request = model_request(s, system, prompt, structured, history=history, reasoning=reasoning)
+    if schema is not None:
+        request["format"] = schema
+        request["options"]["num_predict"] = 1024
     request = refresh_request_clock(request)
     r = httpx.post(OLLAMA + "/api/chat", json=request, timeout=240, trust_env=False)
     r.raise_for_status()
@@ -271,7 +274,7 @@ def llm(s, system, prompt, structured=False, history=(), reasoning=False):
                 log("ERROR", "Structured generation failed: invalid JSON; no retry remaining.")
                 raise
             log("RETRY", "Research thinking: invalid JSON; retrying without thinking.")
-            return llm(s, system, prompt, structured=True, history=history, reasoning=False)
+            return llm(s, system, prompt, structured=True, history=history, reasoning=False, schema=schema)
         return obj
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError("Model returned an empty response.")
@@ -505,16 +508,33 @@ def explore():
                         "Return JSON with topic and question.", "What would you like to learn?", True)
             question, topic = first.get("question", ""), str(first.get("topic", "knowledge conversation"))[:80]
             transcript = []
-            for _ in gemini.turns(cfg["max_turns"]):
+            for turn in gemini.turns(cfg["max_turns"]):
+                log("GEMINI", f"Turn {turn + 1}")
                 result = gemini.ask(cfg, DATA, question, transcript)
                 transcript.extend([{"role":"user","text":question},{"role":"model","text":result["text"]}])
                 del transcript[:-8]
-                obj = llm(s, "You are EVA. Continue or stop the public knowledge conversation. Return JSON.",
-                          gemini.followup_prompt(transcript, result), True)
-                gemini.save_note(__import__(__name__, fromlist=["remember"]), topic, obj.get("knowledge", ""), result)
-                question = obj.get("next_question", "")
-                if not isinstance(question, str) or not question.strip():
+                obj = None
+                for attempt in range(2):
+                    try:
+                        obj = gemini.parse_followup(llm(s, "You are EVA. Continue or stop the public knowledge conversation. Return JSON.",
+                            gemini.followup_prompt(transcript, result), True, schema=gemini.followup_schema()))
+                    except (ValueError, TypeError):
+                        obj = None
+                    if obj is not None:
+                        break
+                    log("RETRY" if not attempt else "WARNING", "Invalid Gemini follow-up fields.")
+                if obj is None:
+                    log("MEMORY", "Follow-up failed; no note saved for this turn.")
                     break
+                gemini.save_note(__import__(__name__, fromlist=["remember"]), topic, obj["knowledge"], result)
+                question = obj["next_question"]
+                if not question:
+                    log("GEMINI", "EVA decides: stop.")
+                    break
+                if cfg["max_turns"] and turn + 1 >= cfg["max_turns"]:
+                    log("GEMINI", "Conversation stopped at configured turn limit.")
+                else:
+                    log("GEMINI", "EVA decides: continue.")
             return
         if s["publish"]:
             pending = rows("SELECT id FROM discoveries WHERE published=0 ORDER BY created LIMIT 1")
