@@ -7,6 +7,8 @@ import json
 import os
 import re
 import secrets
+import shutil
+import subprocess
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import sys
 import threading
@@ -161,10 +163,32 @@ def pairing_key():
         return None
 
 
-def bridge_check(key, wait=WAIT_SECONDS, port=PORT):
+def wake_chrome(port, ident):
+    """Open a one-time local wake tab in normal Chrome; never use remote debugging."""
+    candidates = [shutil.which("chrome"), shutil.which("google-chrome"),
+                  shutil.which("chromium")]
+    if os.name == "nt":
+        for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if base:
+                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    exe = next((p for p in candidates if p and Path(p).is_file()), None)
+    if not exe:
+        return False
+    try:
+        subprocess.Popen([exe, "--new-tab", f"http://127.0.0.1:{port}/wake/{ident}"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
+def bridge_check(key, wait=WAIT_SECONDS, port=PORT, wake=False):
     """One authenticated job over loopback, with bounded lifetime and no CORS wildcard."""
     ident = secrets.token_hex(16)
     job = {"claimed": False, "result": None}
+    started = time.monotonic()
+    waking = False
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -205,11 +229,31 @@ def bridge_check(key, wait=WAIT_SECONDS, port=PORT):
             self.reply(200, {})
 
         def do_GET(self):
+            if self.path == "/wake/" + ident:
+                if not self.valid_origin():
+                    return self.reply(403, {})
+                # No secret or account data in this page. The extension sends
+                # its authenticated claim from its own service worker.
+                raw = b"<!doctype html><html><meta charset='utf-8'><title>EVA Grass check</title><p>Connecting to EVA Grass Reader. If this tab stays open, reload the extension or click Check now, then close this tab.</p></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if not self.authorized():
                 return self.reply(403, {})
-            if self.path != "/job":
+            matched = self.path == "/job?wake=" + ident
+            if self.path != "/job" and not matched:
                 return self.reply(404, {})
             if job["claimed"]:
+                return self.reply(200, {"id": None, "matched": matched})
+            # Briefly prefer the direct wake over the periodic alarm. If it
+            # does not arrive, the original alarm remains a fallback.
+            if waking and not matched and time.monotonic() - started < 4:
                 return self.reply(200, {"id": None})
             job["claimed"] = True
             self.reply(200, {"id": ident})
@@ -227,6 +271,8 @@ def bridge_check(key, wait=WAIT_SECONDS, port=PORT):
                 if not isinstance(data, dict) or data.get("id") != ident or not job["claimed"] or job["result"] is not None:
                     raise ValueError
                 job["result"] = validate_extension_result(data.get("result"))
+                version = data.get("result", {}).get("reader_version")
+                job["result"]["reader_version"] = version if isinstance(version, str) and re.fullmatch(r"\d+(?:\.\d+){1,3}", version) else "unknown"
             except (ValueError, TypeError, OverflowError, OSError):
                 return self.reply(400, {})
             self.reply(200, {"ok": True})
@@ -234,7 +280,9 @@ def bridge_check(key, wait=WAIT_SECONDS, port=PORT):
     try:
         with HTTPServer(("127.0.0.1", port), Handler) as server:
             server.timeout = .25
-            deadline = time.monotonic() + wait
+            started = time.monotonic()
+            waking = wake and wake_chrome(server.server_port, ident)
+            deadline = started + wait
             while time.monotonic() < deadline and job["result"] is None:
                 server.handle_request()
     except OSError:
@@ -272,7 +320,7 @@ def due():
     return type(stamp) in (int, float) and time.time() - stamp >= COOLDOWN
 
 
-def check_status():
+def check_status(wake=False):
     if not available():
         return result("setup_required")
     key = pairing_key()
@@ -281,7 +329,7 @@ def check_status():
     if not LOCK.acquire(blocking=False):
         return result("busy")
     try:
-        obj = bridge_check(key)
+        obj = bridge_check(key, wake=wake)
         try:
             save_local(obj)
         except OSError:
@@ -330,7 +378,6 @@ def compact_result(obj):
     known = obj.get("unknown") == 0 and obj.get("visible_networks") is not None
     return {"status": obj.get("status"),
             "connected": obj.get("connected") if known else None,
-            "visible_networks": obj.get("visible_networks"),
             "epoch_network_points": points.get("epoch_network_points"),
             "epoch_uptime_points": points.get("epoch_uptime_points")}
 
@@ -397,7 +444,9 @@ def main():
         except Exception:
             print("Grass setup failed. Check local extension pairing and connection.", file=sys.stderr)
             return 1
-    obj = check_status()
+    obj = check_status(wake=True)
+    if obj.get("success") and obj.get("reader_version") in (None, "unknown", "1.0.0", "1.1.0"):
+        print("Reload EVA Grass Reader 1.2.0 in chrome://extensions to use the new parser.", file=sys.stderr)
     print(json.dumps(compact_result(obj), ensure_ascii=False))
     return 0 if obj["success"] else 1
 
