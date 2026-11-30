@@ -503,6 +503,43 @@ def consolidate(s):
         remember("reflection", summary, s)
 
 
+def gemini_followup_sync(transcript, result):
+    """Legacy synchronous exploration uses the same two-stage requests."""
+    from core.life_engine import prepare_gemini_analysis, prepare_gemini_followup
+    from skills.gemini import gemini
+    module = __import__(__name__, fromlist=["settings"])
+
+    def run_request(request, label):
+        request = refresh_request_clock({**request, "stream": False})
+        response = httpx.post(OLLAMA + "/api/chat", json=request, timeout=240, trust_env=False)
+        response.raise_for_status()
+        event = response.json()
+        message = event.get("message", {})
+        with ThinkingLog(request.get("think") is True, label) as thinking:
+            thinking.feed(message)
+        log_generation_end(event, request, label)
+        return {"content": message.get("content", ""), "thinking": message.get("thinking", ""),
+                "done_reason": event.get("done_reason", "unknown")}
+
+    request = prepare_gemini_analysis(module, transcript, result)
+    if request is None:
+        return None
+    analysis = run_request(request, "prepare_gemini_analysis")
+    for attempt in range(2):
+        request = prepare_gemini_followup(module, transcript, result, analysis)
+        if request is None:
+            return None
+        raw = run_request(request, "prepare_gemini_followup")["content"]
+        try:
+            obj = gemini.parse_followup(json.loads(raw))
+        except (ValueError, TypeError):
+            obj = None
+        if obj is not None:
+            return obj
+        log("RETRY" if not attempt else "WARNING", "Invalid Gemini follow-up fields.")
+    return None
+
+
 def explore():
     s = settings()
     STATE.update(activity="choosing topic", last_error="")
@@ -520,16 +557,7 @@ def explore():
                 result = gemini.ask(cfg, DATA, question, transcript, require_search=(turn == 0))
                 transcript.extend([{"role":"user","text":question},{"role":"model","text":result["text"]}])
                 del transcript[:-8]
-                obj = None
-                for attempt in range(2):
-                    try:
-                        obj = gemini.parse_followup(llm(s, gemini.EXTERNAL_ROLE + " Continue or stop the public knowledge conversation. Return JSON.",
-                            gemini.followup_prompt(transcript, result), True, reasoning=(attempt == 0), schema=gemini.followup_schema()))
-                    except (ValueError, TypeError):
-                        obj = None
-                    if obj is not None:
-                        break
-                    log("RETRY" if not attempt else "WARNING", "Invalid Gemini follow-up fields.")
+                obj = gemini_followup_sync(transcript, result)
                 if obj is None:
                     log("MEMORY", "Follow-up failed; no note saved for this turn.")
                     break
