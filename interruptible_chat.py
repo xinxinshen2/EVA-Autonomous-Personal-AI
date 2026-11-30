@@ -193,22 +193,24 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                         s, history, prompt, request = await finish_thread(prepare, eva, batch, ids)
                         turn = router.Turn(request)
                         answer = None
-                        while inbox.is_current(batch):
+                        while inbox.is_current(batch) and not turn.ready:
                             draft = await generate_current(eva, inbox, batch, turn.request)
                             if draft is None or not inbox.is_current(batch):
                                 break
-                            finished, value = turn.accept(draft)
-                            if finished:
-                                answer = value
-                                break
-                            if value is not None:
-                                print("Skill call: " + value[0], flush=True)
-                                # Finish bounded read-only I/O; discard the result if the
-                                # owner has sent a new message before it completes.
-                                data = await finish_thread(router.execute, value)
+                            turn.select(draft)
+                        if turn.ready and inbox.is_current(batch):
+                            for call in turn.calls:
                                 if not inbox.is_current(batch):
                                     break
-                                turn.add(value, data)
+                                print("Skill call: " + call[0], flush=True)
+                                data = await finish_thread(router.execute, call)
+                                if not inbox.is_current(batch):
+                                    break
+                                turn.add(call, data)
+                            if inbox.is_current(batch):
+                                draft = await generate_current(eva, inbox, batch, turn.prepare_answer())
+                                if draft is not None and inbox.is_current(batch):
+                                    answer = turn.finish(draft)
                         if answer is None or not inbox.is_current(batch):
                             print("New owner message: superseded draft discarded; regenerating.", flush=True)
                             continue
