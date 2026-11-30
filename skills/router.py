@@ -10,6 +10,7 @@ import time
 
 from skills.grass import grass
 from skills.weather import weather
+from core.console_log import log
 
 MAX_CALLS = 2
 SKILLS = {
@@ -55,8 +56,8 @@ def parse_call(text):
 def log_result(name, data, started, source="chat"):
     """Print exactly the structured result available to the model, not raw source data."""
     elapsed = time.monotonic() - started
-    print(f"Skill result: {name} [{source}, {elapsed:.2f}s] "
-          + json.dumps(data, ensure_ascii=False, allow_nan=False), flush=True)
+    log("RESULT", f"Skill result: {name} [{source}, {elapsed:.2f}s] "
+        + json.dumps(data, ensure_ascii=False, allow_nan=False))
 
 
 def execute(call):
@@ -242,7 +243,7 @@ class Turn:
     def __init__(self,request):
         self.base=copy.deepcopy(request)
         self.request=decision_request(self.base)
-        print("Skill selector: thinking " + ("on" if self.request.get("think") is True else "off"), flush=True)
+        log("SKILL", "Skill selector: thinking " + ("on" if self.request.get("think") is True else "off"))
         self.message=next((m["content"] for m in reversed(request["messages"]) if m.get("role")=="user"),"")
         self.records=[]
         self.retried=False
@@ -252,17 +253,17 @@ class Turn:
     def select(self,text):
         calls=parse_decision(text)
         if calls is None:
-            print("Skill decision: invalid structured output",flush=True)
+            log("WARNING", "Skill decision: invalid structured output")
             if not self.retried:
                 self.retried=True
                 self.request=decision_request(self.base,retry=True)
-                print("Skill selector: retrying structured selection", flush=True)
+                log("WARNING", "Skill selector: retrying structured selection")
                 return False
             self.records.append({"skill":"unknown","arguments":{},"result":{"status":"invalid_skill_command"}})
             calls=[]
         self.calls=calls
         self.ready=True
-        print("Skill decision: "+(", ".join(c[0] for c in calls) if calls else "reply"),flush=True)
+        log("DECISION", "Skill decision: "+(", ".join(c[0] for c in calls) if calls else "reply"))
         return True
 
     def add(self,call,data):

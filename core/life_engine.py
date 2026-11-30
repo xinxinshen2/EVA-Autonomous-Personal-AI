@@ -12,6 +12,7 @@ from skills import router
 from skills.weather import weather
 
 from core.interruptible_chat import finish_thread, generate
+from core.console_log import log
 
 MIN_DELAY = 5
 MAX_DELAY = 86400
@@ -291,9 +292,9 @@ class LifeEngine:
                             if not self.valid(epoch):
                                 return None
                             self.changed.clear()
-                            print("Life inference: " + factory.__name__ + " [thinking "
-                                  + ("on" if request.get("think") is True else "off") + "]", flush=True)
-                            draft = asyncio.create_task(generate(eva, request))
+                            log("LIFE", "Life inference: " + factory.__name__ + " [thinking "
+                                + ("on" if request.get("think") is True else "off") + "]")
+                            draft = asyncio.create_task(generate(eva, request, factory.__name__))
                             interrupt = asyncio.create_task(self.changed.wait())
                             try:
                                 await asyncio.wait((draft, interrupt), return_when=asyncio.FIRST_COMPLETED)
@@ -314,7 +315,7 @@ class LifeEngine:
                                 valid_json = False
                             if valid_json:
                                 return raw
-                            print("Life inference: invalid JSON; retrying without thinking.", flush=True)
+                            log("WARNING", "Life inference: invalid JSON; retrying without thinking.")
                             request = {**request, "think": False,
                                        "options": {**request["options"], "num_predict": 768}}
                         return None
@@ -413,7 +414,7 @@ class LifeEngine:
             return False
         self.eva.STATE["life_status"] = "checking Grass"
         started = time.monotonic()
-        print("Skill call: grass [autonomous]", flush=True)
+        log("SKILL", "Skill call: grass [autonomous]")
         obj = await asyncio.to_thread(grass.check_status)
         router.log_result("grass", grass.compact_result(obj), started, source="autonomous")
         if self.valid(epoch) and grass.needs_login_notice(obj):
@@ -448,7 +449,7 @@ class LifeEngine:
                 return False
             self.eva.STATE["life_status"] = "checking weather"
             started = time.monotonic()
-            print("Skill call: weather [autonomous]", flush=True)
+            log("SKILL", "Skill call: weather [autonomous]")
             obj = await asyncio.to_thread(weather.check_default)
             router.log_result("weather", obj, started, source="autonomous")
             return obj.get("status") in ("ok", "partial")
@@ -460,6 +461,10 @@ class LifeEngine:
         decision = parse_decision(raw) if raw else None
         delay = decision["delay_seconds"] if decision else RETRY_DELAY
         hint = (decision["action"] + ": " + decision["hint"]) if decision else ""
+        if decision:
+            log("DECISION", f"Life plan: {decision['action']}; reconsider in {delay}s; {decision['hint']}")
+        else:
+            log("WARNING", f"Life plan invalid; retry in {delay}s")
         while self.valid(epoch) and eva.settings().get("life_engine", True):
             eva.STATE["life_intention"] = hint
             if not await self.wait_until(epoch, delay):
@@ -472,6 +477,7 @@ class LifeEngine:
                 delay, hint = RETRY_DELAY, ""
                 continue
             action = decision["action"]
+            log("DECISION", f"Life action: {action}; proposed next delay {decision['delay_seconds']}s; {decision['hint']}")
             try:
                 done = await self.execute(epoch, decision)
             except asyncio.CancelledError:
@@ -487,6 +493,7 @@ class LifeEngine:
             # No tight wake-up loops after invalid/failed actions or a rest decision.
             delay = max(decision["delay_seconds"], 60 if action == "rest" else MIN_DELAY) if done else max(decision["delay_seconds"], RETRY_DELAY)
             hint = decision["hint"]
+            log("LIFE", f"Life action {action}: {'completed' if done else 'skipped'}; next check in {delay}s")
 
     async def run(self):
         while True:

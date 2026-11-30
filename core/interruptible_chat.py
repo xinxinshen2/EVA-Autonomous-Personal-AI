@@ -7,6 +7,7 @@ from collections import OrderedDict
 import httpx
 from skills.grass import grass
 from skills import router
+from core.console_log import ThinkingLog, log
 
 
 class Inbox:
@@ -108,28 +109,31 @@ def prepare(eva, batch, ids):
         s, system, timed_prompt, stream=True, history=eva.dialogue_messages(history, now=now))
 
 
-async def generate(eva, request):
+async def generate(eva, request, label="chat"):
     """Cancellation closes the streaming HTTP request, rather than killing a thread."""
     parts, size, done = [], 0, False
-    async with httpx.AsyncClient(timeout=240, trust_env=False) as client:
-        async with client.stream("POST", eva.OLLAMA + "/api/chat", json=request) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line.strip():
-                    continue
-                event = json.loads(line)
-                if event.get("error"):
-                    raise ValueError("Model streaming failed.")
-                token = event.get("message", {}).get("content", "")
-                if not isinstance(token, str):
-                    raise ValueError("Invalid model token.")
-                size += len(token)
-                if size > 12000:
-                    raise ValueError("Model output exceeds memory limit.")
-                parts.append(token)
-                if event.get("done") is True:
-                    done = True
-                    break
+    with ThinkingLog(request.get("think") is True, label) as thinking:
+        async with httpx.AsyncClient(timeout=240, trust_env=False) as client:
+            async with client.stream("POST", eva.OLLAMA + "/api/chat", json=request) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    event = json.loads(line)
+                    if event.get("error"):
+                        raise ValueError("Model streaming failed.")
+                    message = event.get("message", {})
+                    thinking.feed(message)
+                    token = message.get("content", "")
+                    if not isinstance(token, str):
+                        raise ValueError("Invalid model token.")
+                    size += len(token)
+                    if size > 12000:
+                        raise ValueError("Model output exceeds memory limit.")
+                    parts.append(token)
+                    if event.get("done") is True:
+                        done = True
+                        break
     answer = "".join(parts).strip()
     if not done or (not answer and not request.get("format")):
         raise ValueError("Incomplete or empty response.")
@@ -219,7 +223,7 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                             for call in turn.calls:
                                 if not inbox.is_current(batch):
                                     break
-                                print("Skill call: " + call[0], flush=True)
+                                log("SKILL", "Skill call: " + call[0])
                                 data = await finish_thread(router.execute, call)
                                 if not inbox.is_current(batch):
                                     break

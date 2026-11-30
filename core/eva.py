@@ -3,6 +3,7 @@ import json
 import asyncio
 import queue
 from memory import private_memory, cloud_memory
+from core.console_log import ThinkingLog, log
 from contextlib import closing
 import math
 import os
@@ -250,7 +251,10 @@ def llm(s, system, prompt, structured=False, history=(), reasoning=False):
     request = model_request(s, system, prompt, structured, history=history, reasoning=reasoning)
     r = httpx.post(OLLAMA + "/api/chat", json=request, timeout=240, trust_env=False)
     r.raise_for_status()
-    answer = r.json()["message"]["content"]
+    message = r.json()["message"]
+    with ThinkingLog(request.get("think") is True, "research" if reasoning else "chat") as thinking:
+        thinking.feed(message)
+    answer = message["content"]
     if structured:
         try:
             obj = json.loads(answer)
@@ -259,7 +263,7 @@ def llm(s, system, prompt, structured=False, history=(), reasoning=False):
         except (ValueError, TypeError):
             if not reasoning or request.get("think") is not True:
                 raise
-            print("Research thinking: invalid JSON; retrying without thinking.", flush=True)
+            log("WARNING", "Research thinking: invalid JSON; retrying without thinking.")
             return llm(s, system, prompt, structured=True, history=history, reasoning=False)
         return obj
     if not isinstance(answer, str) or not answer.strip():
@@ -274,8 +278,9 @@ def llm_stream(s, system, prompt, emit, history=()):
 
 def stream_request(request, emit):
     parts, size, complete = [], 0, False
-    with httpx.stream("POST", OLLAMA + "/api/chat", json=request,
-                      timeout=240, trust_env=False) as response:
+    with ThinkingLog(request.get("think") is True, "chat") as thinking, \
+            httpx.stream("POST", OLLAMA + "/api/chat", json=request,
+                         timeout=240, trust_env=False) as response:
         response.raise_for_status()
         for line in response.iter_lines():
             if not line.strip():
@@ -283,7 +288,9 @@ def stream_request(request, emit):
             event = json.loads(line)
             if event.get("error"):
                 raise ValueError("Model streaming failed.")
-            token = event.get("message", {}).get("content", "")
+            message = event.get("message", {})
+            thinking.feed(message)
+            token = message.get("content", "")
             if not isinstance(token, str):
                 raise ValueError("Invalid model token.")
             if token:
@@ -1011,7 +1018,7 @@ def run_chat(body, emit=None):
             draft = stream_request(turn.request, lambda event: None)
             turn.select(draft)
         for call in turn.calls:
-            print("Skill call: " + call[0], flush=True)
+            log("SKILL", "Skill call: " + call[0])
             turn.add(call, router.execute(call))
         # Only the actual character reply is streamed to the user.
         gate = router.StreamGate(emit or (lambda event: None))

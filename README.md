@@ -14,7 +14,7 @@ EVA currently uses Ollama as its inference engine; no separate model training or
 
 ## Web chat streaming
 
-The browser uses actual Ollama token streaming via the local NDJSON endpoint. The response appears progressively while the model generates it. Only completed, nonempty model replies are saved as a conversation pair and queued for private GitHub sync. Internal thinking tokens are not displayed. If the browser disconnects, the worker may still complete and save the conversation; check history before resending.
+The browser uses actual Ollama token streaming via the local NDJSON endpoint. The response appears progressively while the model generates it. Only completed, nonempty model replies are saved as a conversation pair and queued for private GitHub sync. Internal thinking tokens are not displayed in the browser or chat. If the browser disconnects, the worker may still complete and save the conversation; check history before resending.
 
 ## Private static character
 
@@ -117,7 +117,7 @@ The console prints `Skill decision: reply` (or the selected skill names), follow
 
 ### Task-specific thinking
 
-For supported Qwen models, skill selection uses non-thinking structured output with a 256-token generation budget. Autonomous planning and public-source evaluation request thinking with a 2048-token budget. These are generation limits, not separate guaranteed thinking budgets. Invalid selector output triggers one structured retry; malformed autonomous/research JSON triggers a bounded non-thinking retry. Everyday replies keep the existing conversational Thinking setting (off by default), and durable memory extraction stays non-thinking. Internal thinking tokens are not shown or saved. Local model compatibility and latency require real-machine verification.
+For supported Qwen models, skill selection uses non-thinking structured output with a 256-token generation budget. Autonomous planning and public-source evaluation request thinking with a 2048-token budget. These are generation limits, not separate guaranteed thinking budgets. Invalid selector output triggers one structured retry; malformed autonomous/research JSON triggers a bounded non-thinking retry. Everyday replies keep the existing conversational Thinking setting (off by default), and durable memory extraction stays non-thinking. Internal thinking tokens are not shown in conversation or saved to memory; when the model returns them they appear in the local console. Local model compatibility and latency require real-machine verification.
 
 
 ### Temporal context and recall
@@ -135,3 +135,7 @@ Chat history and current inputs retain their original recorded message times, wi
 - `tests/`: development regression tests (not run during ordinary startup).
 
 Use the root `START_EVA.bat`, `START_WEB.bat` and `UPDATE_EVA.bat` as before. Existing local `data/`, `secrets/` and `.venv/` remain at the repository root; no migration of local private data is needed. The Grass extension path is unchanged.
+
+### Local console diagnostics
+
+When thinking is enabled, EVA prints the actual `message.thinking` text returned by Ollama, in magenta `[THINKING]` lines. Streaming responses are shown in bounded lines; non-streaming research shows thinking after the response arrives. Cyan `[DECISION]` identifies parsed decisions, yellow `[SKILL]` skill calls, green `[RESULT]` skill results, blue `[LIFE]` lifecycle events, and red `[WARNING]` selected failures. Color is enabled for supported interactive consoles, with plain-text labels as fallback; set `NO_COLOR` to disable ANSI color. No extra inference is performed and thinking is not included in chat or memory. Console output can contain private context, especially if redirected or copied; keep it private. A model may return no thinking text even when thinking is requested.
