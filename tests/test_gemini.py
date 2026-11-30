@@ -100,7 +100,7 @@ class GeminiTests(unittest.TestCase):
             self.assertEqual(post.call_count,1)
             self.assertFalse(result["grounded"])
             self.assertEqual(result["finish_reason"],"MAX_TOKENS")
-            self.assertIn("not live retrieval",gemini.followup_prompt([],result))
+            self.assertIn("不是实时检索",gemini.followup_prompt([],result))
 
     def test_search_disabled_does_not_retry_or_add_tools(self):
         cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
