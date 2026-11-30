@@ -119,7 +119,7 @@ async def generate(eva, request):
                     done = True
                     break
     answer = "".join(parts).strip()
-    if not done or not answer:
+    if not done or (not answer and not request.get("format")):
         raise ValueError("Incomplete or empty response.")
     return answer
 
