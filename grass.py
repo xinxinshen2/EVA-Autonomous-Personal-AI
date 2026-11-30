@@ -327,23 +327,25 @@ def format_result(obj):
     if obj.get("success"):
         lines = ["主人，Grass 本次检查结果："]
         n = obj.get("visible_networks")
-        if n is not None:
-            lines.append(f"网页可见网络：{n} 个，在线 {obj['connected']}，离线 {obj['disconnected']}，未知 {obj['unknown']}。")
-            lines.append("这些是当前可见网络，不保证包含全部网络，也不等于物理设备数。")
-            scores = [str(r["network_score"])+"%" if r["network_score"] is not None else "未知"
-                      for r in obj.get("networks", [])]
-            if scores:
-                lines.append("Network Score：" + "、".join(scores[:30]))
+        connected = obj.get("connected")
+        unknown = obj.get("unknown")
+        if n is None:
+            lines.append("网络数量：暂时无法读取")
+        elif unknown == 0 and connected is not None:
+            lines.append(f"在线网络：{connected} 个（可见网络共 {n} 个）")
         else:
-            lines.append("网络列表暂时无法识别。")
-        labels = {"epoch_points":"本 Epoch 积分", "today_points":"今日积分",
-                  "epoch_network_points":"本 Epoch Network Points", "epoch_uptime_points":"本 Epoch Uptime Points",
-                  "today_network_points":"今日 Network Points", "today_uptime_points":"今日 Uptime Points"}
-        for k, label in labels.items():
-            if k in obj.get("points", {}):
-                lines.append(f"{label}：{obj['points'][k]:,}")
-        if not obj.get("points"):
-            lines.append("积分暂时无法识别。")
+            lines.append(f"可见网络：{n} 个（在线数量尚未确认）")
+        points = obj.get("points", {})
+        # Prefer the explicit epoch network points displayed on the dashboard.
+        for key, label in (("epoch_network_points", "Epoch Network Points"),
+                           ("epoch_points", "Epoch 积分"),
+                           ("today_points", "今日积分"),
+                           ("today_network_points", "今日 Network Points")):
+            if key in points:
+                lines.append(f"{label}：{points[key]:,}")
+                break
+        else:
+            lines.append("积分：暂时无法读取")
         return "\n".join(lines)
     errors = {"setup_required":"Grass 还没有配置，请运行 SETUP_GRASS.bat 安装并配对 Chrome 扩展。",
               "login_required":"Grass 登录已失效或需要重新登录，请在你平时使用的 Chrome 打开 Grass 官方网页重新登录。",
