@@ -69,6 +69,20 @@ class GrassTests(unittest.TestCase):
         self.assertIn("12.506", answer)
         self.assertNotIn("在线 0", answer)
 
+    def test_compact_skill_output(self):
+        raw = grass.validate_extension_result({"status":"partial",
+            "networks":[{"status":"connected"},{"status":"disconnected"},
+                        {"status":"disconnected"},{"status":"disconnected"}],
+            "points":{"epoch_network_points":12.506,"epoch_uptime_points":73530.6}})
+        self.assertNotIn("networks", raw)
+        self.assertEqual(grass.compact_result(raw), {"status":"partial",
+            "connected":1,"visible_networks":4,"epoch_network_points":12.506,
+            "epoch_uptime_points":73530.6})
+        self.assertIsNone(grass.compact_result(grass.result("partial",
+            visible_networks=4,connected=0,unknown=4,points={}))["connected"])
+        self.assertEqual(grass.compact_result(grass.result("login_required")),
+                         {"status":"login_required"})
+
     def test_extension_result_rebuilt_without_private_fields(self):
         obj = grass.validate_extension_result({"status":"partial", "points":{"today_points":25},
             "networks":[{"status":"connected","network_score":95,"uptime_points":30,
