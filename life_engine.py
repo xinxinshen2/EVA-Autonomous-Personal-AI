@@ -173,8 +173,9 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
             break
         data[removable].pop(0 if removable == "recent_dialogue" else -1)
         prompt = json.dumps(data, ensure_ascii=False)
-    request = eva.model_request(s | {"thinking": False}, system, prompt, structured=True, stream=True)
-    request["options"]["num_predict"] = 480
+    request = eva.model_request(s, system, prompt, structured=True, stream=True, reasoning=True)
+    if request.get("think") is not True:
+        request["options"]["num_predict"] = 480
     return request
 
 
@@ -187,8 +188,9 @@ def prepare_evaluation(eva, topic, d):
               "integer score 0-100 and a short message about the actual source and uncertainty. "
               "Use the user's language. No invented details.")
     prompt = eva.profile_context(s)[:1800] + "\nTopic: " + topic + "\n" + json.dumps(d, ensure_ascii=False)[:3000]
-    request = eva.model_request(s | {"thinking": False}, system, prompt, structured=True, stream=True)
-    request["options"]["num_predict"] = 384
+    request = eva.model_request(s, system, prompt, structured=True, stream=True, reasoning=True)
+    if request.get("think") is not True:
+        request["options"]["num_predict"] = 384
     return request
 
 
@@ -283,19 +285,37 @@ class LifeEngine:
                         request = await finish_thread(factory, eva, *args)
                         if not request or not self.valid(epoch):
                             return None
-                        self.changed.clear()
-                        draft = asyncio.create_task(generate(eva, request))
-                        interrupt = asyncio.create_task(self.changed.wait())
-                        try:
-                            await asyncio.wait((draft, interrupt), return_when=asyncio.FIRST_COMPLETED)
+                        for attempt in range(2):
                             if not self.valid(epoch):
                                 return None
-                            return await draft
-                        finally:
-                            for task in (draft, interrupt):
-                                if not task.done():
-                                    task.cancel()
-                            await asyncio.gather(draft, interrupt, return_exceptions=True)
+                            self.changed.clear()
+                            print("Life inference: " + factory.__name__ + " [thinking "
+                                  + ("on" if request.get("think") is True else "off") + "]", flush=True)
+                            draft = asyncio.create_task(generate(eva, request))
+                            interrupt = asyncio.create_task(self.changed.wait())
+                            try:
+                                await asyncio.wait((draft, interrupt), return_when=asyncio.FIRST_COMPLETED)
+                                if not self.valid(epoch):
+                                    return None
+                                raw = await draft
+                            finally:
+                                for task in (draft, interrupt):
+                                    if not task.done():
+                                        task.cancel()
+                                await asyncio.gather(draft, interrupt, return_exceptions=True)
+                            if request.get("think") is not True:
+                                return raw
+                            try:
+                                obj = json.loads(raw)
+                                valid_json = isinstance(obj, dict)
+                            except (TypeError, ValueError):
+                                valid_json = False
+                            if valid_json:
+                                return raw
+                            print("Life inference: invalid JSON; retrying without thinking.", flush=True)
+                            request = {**request, "think": False,
+                                       "options": {**request["options"], "num_predict": 768}}
+                        return None
                     finally:
                         eva.STATE["activity"] = "idle"
                         eva.LOCK.release()
