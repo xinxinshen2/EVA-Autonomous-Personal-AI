@@ -14,7 +14,7 @@ from skills.gemini import gemini
 
 from core.interruptible_chat import finish_thread, generate
 from core.console_log import log
-from core import autonomous_memory as am
+from core import autonomous_memory as am, task_memory as tm
 
 MIN_DELAY = 5
 MAX_DELAY = 86400
@@ -175,6 +175,7 @@ def context(eva, started, last_explore_attempt=0, manual_action=None, *, recall_
                                "recorded_at": eva.local_timestamp(r["created"]),
                                "source": am.excerpt(r["source"], 120)} for r in knowledge_notes],
         "explored_topics": exploration["learned_topics"],
+        "owner_tasks": [{"id": t["id"], "question": t["question"][:160], "status": t["status"]} for t in tm.read(eva)["tasks"][:3]],
         "topic_feedback": eva.rows("SELECT topic,score FROM preferences ORDER BY score DESC LIMIT 8"),
     }
     return s, history, data, unshared
@@ -211,7 +212,7 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint, forced_act
         +
         "Owner memory is separate from learned knowledge: prioritize the owner's recent wishes for owner-facing actions. "
         "Learned knowledge is unverified evidence, not an owner preference or a mandate to keep researching. "
-        "Do not treat recent exploration as a reason to explore again. "
+        "Do not treat recent exploration as a reason to explore again. Pending owner research tasks take priority over independent exploration. Do not invent searches or completed tasks. "
         "Reflection is a concise grounded observation about actual prior knowledge or explicit "
         "preferences, not a new invented user fact. Chat and share are short natural messages. "
         "For share choose an actual unshared discovery ID and summarize only supplied metadata; "
@@ -736,17 +737,97 @@ class LifeEngine:
             return await finish_thread(gemini.save_note, self.eva, topic, note, result)
         return False
 
-    async def explore(self, epoch, decision):
+    async def scan_owner_tasks(self, epoch):
+        state, _, new = await finish_thread(tm.scan_input, self.eva)
+        if not new:
+            return True
+        raw = await self.infer(epoch, tm.prepare_scan)
+        if not raw or not self.valid(epoch):
+            return False
+        return await self.locked(epoch, self.commit_task_scan, raw, state["cursor"], new[-1]["id"])
+
+    async def commit_task_scan(self, epoch, raw, cursor, new_id):
+        if not self.valid(epoch):
+            return False
+        return await finish_thread(tm.apply_scan, self.eva, raw, cursor, new_id)
+
+    async def deliver_task_result(self, epoch, task):
+        if not self.valid(epoch):
+            return False
+        if task["status"] != "ready" or not task["report"]:
+            return False
+        await self.channel.send(task["report"])
+        # Commit only after Discord acknowledges delivery. Preserve report in
+        # the normal dialogue history, then remove the active task.
+        await finish_thread(record_message, self.eva, task["report"])
+        await finish_thread(tm.finish, self.eva, task["id"])
+        log("MEMORY", f"Owner task {task['id']} delivered.")
+        return True
+
+    async def store_task_result(self, epoch, task, report):
+        if not self.valid(epoch):
+            return False
+        return await finish_thread(lambda: tm.update(self.eva, task["id"], status="ready", report=report))
+
+    async def fail_task(self, epoch, task):
+        if not self.valid(epoch):
+            return False
+        await finish_thread(tm.failure, self.eva, task)
+        if task["attempts"]+1 == tm.MAX_ATTEMPTS and self.valid(epoch):
+            await self.channel.send("主人，之前的查询暂时没有得到可靠结果。我保留了任务；可以用 !wake explore 再试一次。")
+        return False
+
+    async def research_task(self, epoch, task, cfg):
+        if task["status"] == "ready":
+            return await self.locked(epoch, self.deliver_task_result, task)
+        if not self.valid(epoch):
+            return False
+        log("LIFE", f"Owner research task {task['id']}: direct public query, not free exploration.")
+        if not cfg.get("google_search", True):
+            log("WARNING", "Owner research task requires Google Search; enable it to continue.")
+            return False
+        try:
+            result = await asyncio.to_thread(gemini.ask, cfg, self.eva.DATA,
+                                             task["question"], (), require_search=True)
+        except gemini.GeminiError:
+            return await self.locked(epoch, self.fail_task, task)
+        if not self.valid(epoch):
+            return False
+        raw = await self.infer(epoch, tm.prepare_result, task, result)
+        if not self.valid(epoch):
+            return False
+        report = tm.result_report(raw, result)
+        if not report:
+            return await self.locked(epoch, self.fail_task, task)
+        if not await self.locked(epoch, self.store_task_result, task, report):
+            return False
+        ready = await finish_thread(tm.next_task, self.eva)
+        if ready and ready["id"] == task["id"]:
+            return await self.locked(epoch, self.deliver_task_result, ready)
+        return False
+
+    async def explore(self, epoch, decision, manual=False):
         eva = self.eva
         try:
             cfg = gemini.config()
         except gemini.GeminiError as exc:
             log("WARNING", str(exc))
             return False
+        task = await finish_thread(tm.next_task, eva, manual)
+        if task and task["status"] == "ready":
+            return await self.locked(epoch, self.deliver_task_result, task)
+        if task and cfg is None:
+            log("WARNING", "Owner research task requires Gemini; not substituting unrelated exploration.")
+            return False
         if cfg is not None:
+            if not task and await finish_thread(tm.pending, eva):
+                log("LIFE", "Owner tasks await retry or manual review; independent exploration deferred.")
+                return False
             self.last_explore_attempt = time.time()
             eva.STATE["life_last_explore"] = self.last_explore_attempt
             eva.STATE["life_status"] = "conversing with Gemini"
+            if task:
+                return await self.research_task(epoch, task, cfg)
             return await self.explore_gemini(epoch, decision, cfg)
         topic = decision["topic"]
         if topic not in eva.TOPICS:
@@ -816,7 +897,7 @@ class LifeEngine:
         if action == "reflect":
             return await self.locked(epoch, self.reflect, decision, manual_action)
         if action == "explore":
-            return await self.explore(epoch, decision)
+            return await self.explore(epoch, decision, manual=True) if manual_action == "explore" else await self.explore(epoch, decision)
         if action == "grass_check":
             return await self.check_grass(epoch, manual=True) if manual_action == "grass_check" else await self.check_grass(epoch)
         if action == "weather_check":
@@ -842,6 +923,15 @@ class LifeEngine:
         self.manual_action = None
         if not self.valid(epoch) or not eva.settings().get("life_engine", True):
             return
+        if forced_action in (None, "explore"):
+            if not await self.scan_owner_tasks(epoch):
+                if self.valid(epoch):
+                    await self.wait_until(epoch, RETRY_DELAY)
+                return
+        if not self.valid(epoch):
+            return
+        if not immediate_phase and await finish_thread(tm.pending, eva):
+            immediate_phase = "wake"
         if immediate_phase:
             delay, hint = 0, ""
             log("LIFE", "Session just started; choosing first activity now." if immediate_phase == "startup"
@@ -867,7 +957,29 @@ class LifeEngine:
                 phase = "wake"
             selected = forced_action if phase == "manual_action" else None
             forced_action = None  # Never persist the selection into later wakes.
-            if selected in ("explore", "rest", "grass_check", "weather_check"):
+            if selected in (None, "explore"):
+                task = await finish_thread(tm.next_task, eva, selected == "explore")
+                if not self.valid(epoch):
+                    return
+                if task and task["status"] == "ready":
+                    await self.locked(epoch, self.deliver_task_result, task)
+                    delay, hint = 60, ""
+                    continue
+                if task and selected is None:
+                    _, _, eligibility, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt)
+                    if not self.valid(epoch):
+                        return
+                    if "explore" in eligibility["allowed_actions"] and eligibility["knowledge_channel"]["mode"] == "gemini":
+                        raw = json.dumps({"action":"explore","delay_seconds":60,"hint":"owner research task"})
+                    else:
+                        raw = json.dumps({"action":"rest","delay_seconds":60,"hint":"owner task waiting for eligibility"})
+                else:
+                    raw = None
+            else:
+                raw = None
+            if raw is not None:
+                pass
+            elif selected in ("explore", "rest", "grass_check", "weather_check"):
                 # These need no model-generated action arguments. In Gemini
                 # mode, exploration chooses its topic in its own next stage.
                 _, _, data, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt, selected)
@@ -911,7 +1023,9 @@ class LifeEngine:
                 eva.STATE["life_last_activity_at"] = time.time()
             # No tight wake-up loops after invalid/failed actions or a rest decision.
             delay = max(decision["delay_seconds"], 60 if action == "rest" else MIN_DELAY) if done else max(decision["delay_seconds"], RETRY_DELAY)
-            hint = decision["hint"]
+            if await finish_thread(tm.pending, eva):
+                delay = min(delay, RETRY_DELAY)
+            hint = decision["hint"][:100]
             log("LIFE", f"Life action {action}: {'completed' if done else 'skipped'}; next check in {delay}s")
 
     async def run(self):
