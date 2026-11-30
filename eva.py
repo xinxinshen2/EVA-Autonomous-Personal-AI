@@ -942,8 +942,14 @@ def run_chat(body, emit=None):
         received_at = time.time()
         history = list(reversed(rows("SELECT kind,body,created,topic,source FROM memories WHERE kind IN ('user','assistant') ORDER BY id DESC LIMIT 6")))
         import grass
-        grass_query = grass.wants_check(msg)
-        if grass_query:
+        from skills.weather import weather
+        weather_query = weather.wants_check(msg)
+        grass_query = grass.wants_check(msg) and not weather_query
+        if weather_query:
+            answer = weather.format_result(weather.query(msg), msg)
+            if emit is not None:
+                emit({"type": "delta", "text": answer})
+        elif grass_query:
             answer = grass.format_result(grass.check_status())
             if emit is not None:
                 emit({"type": "delta", "text": answer})
@@ -969,7 +975,7 @@ def run_chat(body, emit=None):
         source = "chat:" + ":".join(str(i) for i in ids)
         request_sync()
         try:
-            if not grass_query:
+            if not grass_query and not weather_query:
                 extract_cognitive_memory(s, msg, answer, recent=history, source=source)
         except Exception:
             # Raw conversation is already committed; extraction is best effort.
