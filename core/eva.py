@@ -254,6 +254,8 @@ def llm(s, system, prompt, structured=False, history=(), reasoning=False, schema
     request = model_request(s, system, prompt, structured, history=history, reasoning=reasoning)
     if schema is not None:
         request["format"] = schema
+        if set(schema.get("properties", {})) == {"next_question", "knowledge"}:
+            request["messages"][-1]["content"] = prompt
         if request.get("think") is True:
             request["options"]["num_ctx"] = max(8192, request["options"].get("num_ctx", 4096))
             request["options"]["num_predict"] = 2048
@@ -515,7 +517,7 @@ def explore():
             transcript = []
             for turn in gemini.turns(cfg["max_turns"]):
                 log("EVA", f"Gemini conversation — turn {turn + 1}")
-                result = gemini.ask(cfg, DATA, question, transcript)
+                result = gemini.ask(cfg, DATA, question, transcript, require_search=(turn == 0))
                 transcript.extend([{"role":"user","text":question},{"role":"model","text":result["text"]}])
                 del transcript[:-8]
                 obj = None
