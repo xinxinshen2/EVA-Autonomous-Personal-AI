@@ -186,11 +186,27 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Evaluate this public source metadata", system)
         self.assertTrue(request["think"])
 
-    def test_decision_thinking_has_context_and_output_room(self):
+    def test_autonomous_decision_does_not_use_thinking(self):
         request = prepare_decision(eva, self.worker.started, 0, "startup", "")
-        if request.get("think") is True:
-            self.assertGreaterEqual(request["options"]["num_ctx"], 8192)
-            self.assertEqual(request["options"]["num_predict"], 4096)
+        self.assertFalse(request.get("think", False))
+        self.assertGreaterEqual(request["options"]["num_ctx"], 8192)
+        self.assertEqual(request["options"]["num_predict"], 768)
+
+    def test_gemini_quota_is_internal_and_only_controls_explore(self):
+        for remaining, eligible in [(None, True), (3, True), (0, False)]:
+            with self.subTest(remaining=remaining), patch("core.life_engine.gemini.status",
+                    return_value={"mode":"gemini","daily_calls":0 if remaining is None else 30,
+                                  "remaining_calls_today":remaining,"max_turns":0}):
+                _, _, data, _ = context(eva, self.worker.started)
+                self.assertEqual("explore" in data["allowed_actions"], eligible)
+                self.assertEqual(data["knowledge_channel"], {"mode":"gemini" if eligible else "unavailable"})
+                request = prepare_decision(eva, self.worker.started, 0, "startup", "")
+                self.assertEqual("explore" in request["format"]["properties"]["action"]["enum"], eligible)
+                prompt = request["messages"][-1]["content"]
+                self.assertNotIn('"daily_calls"', prompt)
+                self.assertNotIn('"remaining_calls_today"', prompt)
+                self.assertNotIn('"max_turns"', prompt)
+
 
     async def test_gemini_followup_missing_field_retries(self):
         transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"A form of electromagnetic radiation."}]
