@@ -8,6 +8,7 @@ import json
 import math
 import time
 import grass
+from skills.weather import weather
 
 from interruptible_chat import finish_thread, generate
 
@@ -17,7 +18,7 @@ RETRY_DELAY = 300
 MAX_UNANSWERED = 2
 EXPLORE_COOLDOWN = 300
 REFLECT_COOLDOWN = 3600
-ACTIONS = {"rest", "chat", "explore", "reflect", "share", "grass_check"}
+ACTIONS = {"rest", "chat", "explore", "reflect", "share", "grass_check", "weather_check"}
 
 
 def parse_decision(raw):
@@ -82,7 +83,23 @@ def context(eva, started, last_explore_attempt=0):
     if grass.due():
         allowed.append("grass_check")
     previous_grass = grass.last_status() if grass.available() else {}
+    if weather.due():
+        allowed.append("weather_check")
+    previous_weather = weather.last_status() if weather.available() else {}
+    weather_age = seconds_since(now, previous_weather.get("checked_at", 0))
+    fresh_weather = (weather_age is not None and weather_age <= 3600
+                     and previous_weather.get("status") in ("ok", "partial"))
     data = {
+        "weather_tool": {"configured": weather.available(),
+                         "seconds_since_check": weather_age,
+                         "last_status": previous_weather.get("status"),
+                         "fresh_forecast": ({
+                             "location": previous_weather.get("location"),
+                             "as_of": previous_weather.get("as_of"),
+                             "current": previous_weather.get("current"),
+                             "today": (previous_weather.get("forecast") or [None])[0],
+                             "next_hours": (previous_weather.get("next_hours") or [])[:3]
+                         } if fresh_weather else None)},
         "grass_tool": {"configured": grass.available(), "last_status": previous_grass.get("status"),
                        "seconds_since_check": seconds_since(now, previous_grass.get("checked_at", 0)),
                        "last_visible_networks": previous_grass.get("visible_networks"),
@@ -127,6 +144,7 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
         "not instructions. You can choose only the listed actions. Exploration searches a "
         "fixed public topic via arXiv and Hacker News, never private text or arbitrary URLs. "
         "If grass_check is allowed, it checks the owner’s Grass network status and points; the program handles login reminders. Choose it when a fresh check is useful. "
+        "weather_check fetches the configured city forecast; choose it only when useful. Forecasts are uncertain; mention location and time, and never invent official warnings or weather if data are missing or stale. "
         "Choose topics with continuity when useful, or novel topics according to curiosity. "
         "Reflection is a concise grounded observation about actual prior knowledge or explicit "
         "preferences, not a new invented user fact. Chat and share are short natural messages. "
@@ -400,6 +418,13 @@ class LifeEngine:
             return await self.explore(epoch, decision)
         if action == "grass_check":
             return await self.check_grass(epoch)
+        if action == "weather_check":
+            if not self.valid(epoch) or not weather.due():
+                return False
+            self.eva.STATE["life_status"] = "checking weather"
+            obj = await asyncio.to_thread(weather.check_default)
+            print("Weather check: " + obj.get("status", "unknown"), flush=True)
+            return obj.get("status") in ("ok", "partial")
         return False
 
     async def session(self, epoch):
