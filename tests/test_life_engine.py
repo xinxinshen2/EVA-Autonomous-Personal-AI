@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from core import eva
 from core.interruptible_chat import Inbox
-from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation, prepare_gemini_followup
+from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation, prepare_gemini_analysis, prepare_gemini_followup
 
 
 class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -208,13 +208,35 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('"max_turns"', prompt)
 
 
-    def test_gemini_followup_enables_supported_qwen_thinking(self):
+    def test_gemini_analysis_and_json_have_separate_thinking_settings(self):
         transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"Electromagnetic radiation."}]
         with patch.object(eva, "settings", return_value=eva.settings() | {"model":"qwen3.5:9b","thinking":False}):
-            request = prepare_gemini_followup(eva, transcript, {"sources":[]})
-        self.assertTrue(request["think"])
-        self.assertGreaterEqual(request["options"]["num_ctx"], 8192)
-        self.assertEqual(request["options"]["num_predict"], 2048)
+            analysis = prepare_gemini_analysis(eva, transcript, {"sources":[]})
+            decision = prepare_gemini_followup(eva, transcript, {"sources":[]},
+                {"content":"","thinking":"Ask about photons; retain electromagnetic radiation.","done_reason":"length"})
+        self.assertTrue(analysis["think"])
+        self.assertNotIn("format", analysis)
+        self.assertGreaterEqual(analysis["options"]["num_ctx"], 8192)
+        self.assertEqual(analysis["options"]["num_predict"], 2048)
+        self.assertFalse(decision["think"])
+        self.assertEqual(decision["options"]["num_predict"], 1024)
+        self.assertIn("Ask about photons", decision["messages"][-1]["content"])
+        self.assertEqual(set(decision["format"]["required"]), {"next_question","knowledge"})
+
+    async def test_gemini_token_limit_analysis_is_carried_to_decision(self):
+        transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"Electromagnetic radiation."}]
+        result = {"sources":[]}
+        captured = {"content":"","thinking":"Ask how photons work; save the definition.","done_reason":"length"}
+        with patch("core.life_engine.generate", new_callable=AsyncMock,
+                   side_effect=[captured, '{"next_question":"How do photons work?","knowledge":"Light is electromagnetic radiation."}']) as generate:
+            analysis = await self.worker.infer(0, prepare_gemini_analysis, transcript, result)
+            raw = await self.worker.infer(0, prepare_gemini_followup, transcript, result, analysis)
+        self.assertEqual(analysis, captured)
+        self.assertEqual(generate.await_count, 2)
+        self.assertTrue(generate.await_args_list[0].kwargs["capture_analysis"])
+        self.assertIn("Ask how photons work", generate.await_args_list[1].args[1]["messages"][-1]["content"])
+        self.assertFalse(generate.await_args_list[1].args[1].get("think", False))
+        self.assertEqual(json.loads(raw)["next_question"], "How do photons work?")
 
     async def test_gemini_followup_missing_field_retries(self):
         transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"A form of electromagnetic radiation."}]
