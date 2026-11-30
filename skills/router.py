@@ -101,7 +101,7 @@ DECISION_RULE = (
     "Return only the structured decision; never write a reply or simulate an action.\n"
     "grass = actually check the owner's Grass connection count and epoch earnings; "
     "use it for requests to check, retry, refresh, or report current Grass status, "
-    "including indirect requests and follow-ups. Grass is a real network rewards dashboard.\n"
+    "including indirect requests, misspellings (e.g. frass), and follow-ups. Grass is a real network rewards dashboard.\n"
     "weather = actually fetch current weather or forecasts; use it for rain, umbrella, "
     "temperature and weather-related questions about a real place, including follow-up city names. "
     "Use an explicit or clearly established city, with country code if known. "
@@ -141,10 +141,8 @@ def decision_request(base, retry=False):
     out["stream"]=True
     out["keep_alive"]="2m"
     if "think" in out:
-        out["think"]=not retry
-    # Thinking tokens share the generation budget; leave room for final JSON.
-    out["options"]={**out.get("options",{}),"temperature":0,
-                    "num_predict":1536 if out.get("think") is True else 256}
+        out["think"]=False
+    out["options"]={**out.get("options",{}),"temperature":0,"num_predict":256}
     return out
 
 
@@ -182,7 +180,13 @@ def answer_request(base, records):
     out.pop("format",None)
     rule=(
         "Skill execution phase is over. You are now answering the user naturally as EVA. "
-        "Available capabilities: Grass reads the real dashboard; Weather fetches actual forecasts. "
+        "Available capabilities: Grass reads connection counts and epoch reward points; Weather fetches actual forecasts. "
+        "Grass is not a hardware diagnostic tool: no temperature, device names, models or runtime. "
+        "connected is the number of known online Grass networks: 1 means one online, 0 means none online, null means unknown. "
+        "epoch_network_points and epoch_uptime_points are separate reward point totals, NOT time or duration. "
+        "partial means some dashboard fields may be unavailable, not that login failed. "
+        "Report connected first whenever the owner asks about online status. Do not invent a login problem; only login_required indicates that sign-in is needed. "
+        "Configured autonomous Grass checks can notify once per confirmed zero episode; no fixed checking time is guaranteed. "
         "No tool commands are accepted in this answer phase. Never say that you are loading, "
         "connecting, executing, waiting for a result, or that you just checked something unless "
         "the program actually supplied a result below. Never invent live values. "
@@ -253,7 +257,7 @@ class Turn:
             if not self.retried:
                 self.retried=True
                 self.request=decision_request(self.base,retry=True)
-                print("Skill selector: retrying with thinking off", flush=True)
+                print("Skill selector: retrying structured selection", flush=True)
                 return False
             self.records.append({"skill":"unknown","arguments":{},"result":{"status":"invalid_skill_command"}})
             calls=[]
