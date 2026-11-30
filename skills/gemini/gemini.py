@@ -1,6 +1,7 @@
 """Optional Gemini public-knowledge conversation. Never send the private archive."""
 import argparse
 import getpass
+import itertools
 import json
 import re
 import sqlite3
@@ -12,7 +13,9 @@ from core.console_log import log
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "secrets" / "gemini.json"
 DEFAULT_MODEL = "gemini-3.8-flash"
-MAX_TURNS = 3
+DEFAULT_DAILY_CALLS = 30
+DEFAULT_MAX_TURNS = 3
+MAX_TURNS = DEFAULT_MAX_TURNS  # Compatibility with older callers.
 
 class GeminiError(Exception):
     pass
@@ -34,18 +37,22 @@ def config():
         model = obj.get("model", DEFAULT_MODEL)
         project = obj.get("project_id", "")
         backend = obj.get("backend", "cloud")
-        daily = obj.get("daily_calls", 30)
+        daily = obj.get("daily_calls", DEFAULT_DAILY_CALLS)
+        max_turns = obj.get("max_turns", DEFAULT_MAX_TURNS)
         search = obj.get("google_search", True)
         if not isinstance(model, str) or not re.fullmatch(r"gemini-[a-z0-9.-]{1,80}", model):
             raise ValueError
         if not isinstance(project, str) or (project and not re.fullmatch(r"[a-z0-9-]{4,63}", project)):
             raise ValueError
-        if backend not in ("cloud", "developer") or type(daily) is not int or not 1 <= daily <= 200 or type(search) is not bool:
+        if backend not in ("cloud", "developer") or type(daily) is not int or daily < 0 or type(max_turns) is not int or max_turns < 0 or type(search) is not bool:
             raise ValueError
         return {"api_key":key.strip(),"model":model,"project_id":project,"backend":backend,
-                "daily_calls":daily,"google_search":search}
+                "daily_calls":daily,"max_turns":max_turns,"google_search":search}
     except (OSError, ValueError, TypeError):
         raise GeminiError("Invalid local Gemini configuration.") from None
+
+def turns(max_turns):
+    return itertools.count() if max_turns == 0 else range(max_turns)
 
 def reserve_call(data, limit):
     data = Path(data)
@@ -55,12 +62,14 @@ def reserve_call(data, limit):
         db.execute("CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT calls FROM usage WHERE day=?", (day,)).fetchone()
-        if row and row[0] >= limit:
+        if limit > 0 and row and row[0] >= limit:
             return False
         db.execute("INSERT INTO usage(day,calls) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1", (day,))
         return True
 
 def remaining(data, limit):
+    if limit == 0:
+        return None  # Unlimited, distinct from exhausted (0).
     path = Path(data) / "gemini_usage.sqlite3"
     if not path.exists():
         return limit
@@ -78,6 +87,7 @@ def status(data):
             return {"mode":"legacy"}
         return {"mode":"gemini","model":cfg["model"],
                 "remaining_calls_today":remaining(data,cfg["daily_calls"]),
+                "daily_calls":cfg["daily_calls"],"max_turns":cfg["max_turns"],
                 "google_search":cfg["google_search"]}
     except GeminiError:
         return {"mode":"invalid"}
@@ -153,10 +163,29 @@ def save_note(eva,topic,note,result):
           +note[:1600]+("\nGrounding references: "+sources if sources else "\nNo search references returned."))
     eva.remember("knowledge",body,eva.settings()|{"embedding":""},topic[:80],"gemini:conversation")
 
+def prompt_limit(label, default):
+    while True:
+        raw = input(f"{label} (0 = unlimited, Enter = {default}): ").strip()
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+            if value >= 0:
+                return value
+        except ValueError:
+            pass
+        print("Enter a non-negative whole number.")
+
+def save_config(cfg):
+    CONFIG.parent.mkdir(parents=True,exist_ok=True)
+    CONFIG.write_text(json.dumps(cfg,indent=2),encoding="utf-8")
+    print("Local configuration saved.")
+
 def main():
     parser=argparse.ArgumentParser(description="Configure or test EVA Gemini.")
     parser.add_argument("--setup",action="store_true")
     parser.add_argument("--test",action="store_true")
+    parser.add_argument("--limits",action="store_true",help="Change limits without entering the API key again")
     args=parser.parse_args()
     try:
         if args.setup:
@@ -167,10 +196,17 @@ def main():
             if project and not re.fullmatch(r"[a-z0-9-]{4,63}",project):
                 raise GeminiError("Invalid project ID.")
             cfg={"api_key":key,"backend":"cloud","project_id":project,"model":DEFAULT_MODEL,
-                 "google_search":True,"daily_calls":30}
-            CONFIG.parent.mkdir(parents=True,exist_ok=True)
-            CONFIG.write_text(json.dumps(cfg,indent=2),encoding="utf-8")
-            print("Local configuration saved.")
+                 "google_search":True,
+                 "daily_calls":prompt_limit("Daily API request limit", DEFAULT_DAILY_CALLS),
+                 "max_turns":prompt_limit("Maximum turns per conversation", DEFAULT_MAX_TURNS)}
+            save_config(cfg)
+        elif args.limits:
+            cfg = config()
+            if not cfg:
+                raise GeminiError("Gemini not configured. Run SETUP_GEMINI.bat first.")
+            cfg["daily_calls"] = prompt_limit("Daily API request limit", cfg["daily_calls"])
+            cfg["max_turns"] = prompt_limit("Maximum turns per conversation", cfg["max_turns"])
+            save_config(cfg)
         elif args.test:
             cfg=config()
             if not cfg:
@@ -180,7 +216,7 @@ def main():
             print("Gemini connection successful.")
             print(result["text"])
         else:
-            print("Use --setup or --test.")
+            print("Use --setup, --limits or --test.")
     except GeminiError as exc:
         print(str(exc))
         return 1
