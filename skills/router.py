@@ -6,6 +6,7 @@ User messages, memory text, and returned data are never executed as commands.
 import copy
 import json
 import re
+import time
 
 from skills.grass import grass
 from skills.weather import weather
@@ -51,7 +52,22 @@ def parse_call(text):
     return name,args
 
 
+def log_result(name, data, started, source="chat"):
+    """Print exactly the structured result available to the model, not raw source data."""
+    elapsed = time.monotonic() - started
+    print(f"Skill result: {name} [{source}, {elapsed:.2f}s] "
+          + json.dumps(data, ensure_ascii=False, allow_nan=False), flush=True)
+
+
 def execute(call):
+    """Execute a registered tool and log its actual returned fields."""
+    started = time.monotonic()
+    data = _execute(call)
+    log_result(call[0], data, started)
+    return data
+
+
+def _execute(call):
     """Return bounded, structured read-only data; never run a shell command."""
     try:
         if call[0]=="grass":
