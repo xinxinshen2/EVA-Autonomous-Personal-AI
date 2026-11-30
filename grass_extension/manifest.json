@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "EVA Grass Reader",
+  "version": "1.0.0",
+  "description": "Read visible Grass dashboard status for EVA locally.",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAswDVfz933Ra0ICt6QivdwBKB4acna1eWPxY0MQjU0+jPuJGKLShvcBR5GjeUYj4ywcSx4E55fYAoODTEsQW+UZ4fKJFGkylv12P/imlF0GFgFZJUAOKDjKon69nwP59lDBIxatOu2mr5X49AKsXUOXgWZoNmN1ZL19oQ4U43uAPrqnA2HP9Jx3EzILqwjoaIxSnJO4ttzCLSXhkXfB36cwdW/wUX0BhxKD+cIBtdgkL0/XbuSIoiBtYFhHWKnzI2NCfa8l/JISJgdypQBT8js1Dr+rjxu0133F9XSFk1OLx1G8POUyuVfayoodJmSYIDtEy0gfs+YnHoDAvM2kB/zwIDAQAB",
+  "permissions": [
+    "alarms",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://app.grass.io/*",
+    "https://app.getgrass.io/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "EVA Grass",
+    "default_popup": "popup.html"
+  }
+}
