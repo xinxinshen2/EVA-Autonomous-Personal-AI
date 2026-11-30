@@ -192,6 +192,58 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.worker.wake_now())
         self.assertFalse(self.worker.manual_wake_pending)
 
+    def test_explore_cooldown_is_one_minute(self):
+        with patch("core.life_engine.gemini.status", return_value={
+            "mode": "gemini", "remaining_calls_today": None, "max_turns": 0
+        }), patch("core.life_engine.time.time", return_value=10000):
+            for elapsed, eligible in ((0, False), (59, False), (60, True), (61, True)):
+                with self.subTest(elapsed=elapsed):
+                    _, _, data, _ = context(eva, self.worker.started, 10000-elapsed)
+                    self.assertEqual("explore" in data["allowed_actions"], eligible)
+
+    def test_explicit_wake_replaces_pending_action_and_normal_input_clears_it(self):
+        self.assertTrue(self.worker.wake_now("explore"))
+        self.assertEqual(self.worker.manual_action, "explore")
+        epoch = self.worker.epoch
+        self.assertTrue(self.worker.wake_now("explore"))
+        self.assertEqual(self.worker.epoch, epoch)
+        self.assertTrue(self.worker.wake_now("chat"))
+        self.assertGreater(self.worker.epoch, epoch)
+        self.assertEqual(self.worker.manual_action, "chat")
+        self.inbox.add(101, "new message")
+        self.assertIsNone(self.worker.manual_action)
+        self.assertFalse(self.worker.manual_wake_pending)
+
+    def test_manual_action_schema_is_single_eligible_action(self):
+        request = prepare_decision(eva, self.worker.started, 0, "manual_action", "", "rest")
+        self.assertEqual(request["format"]["properties"]["action"]["enum"], ["rest"])
+        data = json.loads(request["messages"][-1]["content"])
+        self.assertEqual(data["owner_selected_action"], "rest")
+        self.assertIsNone(prepare_decision(eva, self.worker.started, time.time(), "manual_action", "", "explore"))
+
+    async def test_manual_explore_bypasses_action_selection_not_cooldown(self):
+        self.assertTrue(self.worker.wake_now("explore"))
+        with patch("core.life_engine.gemini.status", return_value={
+            "mode":"gemini","remaining_calls_today":None,"max_turns":0
+        }), patch.object(self.worker, "infer", new_callable=AsyncMock) as infer, \
+                patch.object(self.worker, "execute", new_callable=AsyncMock, return_value=True) as execute, \
+                patch.object(self.worker, "wait_until", new_callable=AsyncMock, return_value=False) as wait:
+            await self.worker.session(self.worker.epoch)
+        infer.assert_not_awaited()
+        self.assertEqual(execute.await_args.args[1]["action"], "explore")
+        wait.assert_awaited_once_with(self.worker.epoch, 60)
+        self.assertIsNone(self.worker.manual_action)
+
+    async def test_manual_explore_unavailable_never_substitutes_action(self):
+        self.worker.last_explore_attempt = time.time()
+        self.assertTrue(self.worker.wake_now("explore"))
+        with patch.object(self.worker, "infer", new_callable=AsyncMock) as infer, \
+                patch.object(self.worker, "execute", new_callable=AsyncMock) as execute, \
+                patch.object(self.worker, "wait_until", new_callable=AsyncMock, return_value=False):
+            await self.worker.session(self.worker.epoch)
+        infer.assert_not_awaited()
+        execute.assert_not_awaited()
+
     def test_manual_wake_context(self):
         request = prepare_decision(eva, self.worker.started, 0, "manual_wake", "")
         data = json.loads(request["messages"][-1]["content"])
