@@ -215,6 +215,8 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
             decision = prepare_gemini_followup(eva, transcript, {"sources":[]},
                 {"content":"","thinking":"Ask about photons; retain electromagnetic radiation.","done_reason":"length"})
         self.assertTrue(analysis["think"])
+        self.assertIn("内部思考和最终分析都使用简洁中文", analysis["messages"][0]["content"])
+        self.assertIn("knowledge 优先用简洁中文", decision["messages"][-1]["content"])
         self.assertNotIn("format", analysis)
         self.assertGreaterEqual(analysis["options"]["num_ctx"], 8192)
         self.assertEqual(analysis["options"]["num_predict"], 2048)
