@@ -1,5 +1,5 @@
 """Read-only Grass dashboard tool using the owner's normal Chrome session.
-Run python grass.py --setup once to pair the local extension.
+Run skills/grass/SETUP_GRASS.bat once to pair the local extension.
 No cookie/token extraction, account changes, or arbitrary browser commands.
 """
 import argparse
@@ -431,7 +431,7 @@ def format_result(obj):
         else:
             lines.append("积分：暂时无法读取")
         return "\n".join(lines)
-    errors = {"setup_required":"Grass 还没有配置，请运行 SETUP_GRASS.bat 安装并配对 Chrome 扩展。",
+    errors = {"setup_required":"Grass 还没有配置，请运行 skills/grass/SETUP_GRASS.bat 安装并配对 Chrome 扩展。",
               "login_required":"Grass 登录已失效或需要重新登录，请在你平时使用的 Chrome 打开 Grass 官方网页重新登录。",
               "access_blocked":"Grass 网站要求验证或限制访问，请手动检查，我不会绕过。",
               "dashboard_unrecognized":"Grass 网页结构暂时无法识别，不能确定网络状态。",
