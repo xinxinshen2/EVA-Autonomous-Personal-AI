@@ -69,6 +69,49 @@ class GeminiTests(unittest.TestCase):
                 gemini.ask(cfg,tmp,"More?")
             self.assertEqual(post.call_count,1)
 
+    def test_grounded_opening_retries_only_once_and_preserves_complete_reply(self):
+        cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
+             "daily_calls":2,"google_search":True}
+        answer="Complete paragraph. " * 180 + "FINAL SENTENCE."
+        first=Mock(status_code=200)
+        first.json.return_value={"candidates":[{"content":{"parts":[{"text":"Ungrounded answer"}]}}]}
+        second=Mock(status_code=200)
+        second.json.return_value={"candidates":[{"content":{"parts":[{"text":answer}]},
+            "finishReason":"STOP","groundingMetadata":{"webSearchQueries":["example research"],
+            "groundingChunks":[{"web":{"title":"Research","uri":"https://example.com/research"}}]}}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gemini.httpx,"post",side_effect=[first,second]) as post:
+            result=gemini.ask(cfg,tmp,"What is new in research?",require_search=True)
+            self.assertEqual(post.call_count,2)
+            self.assertEqual(gemini.remaining(tmp,2),0)
+            self.assertTrue(result["grounded"])
+            self.assertEqual(result["text"],answer)
+            self.assertEqual(result["finish_reason"],"STOP")
+            self.assertEqual(result["search_queries"],["example research"])
+            self.assertIn("FINAL SENTENCE.",gemini.followup_prompt([{"role":"model","text":answer}],result))
+            self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"],3072)
+
+    def test_grounding_retry_respects_daily_limit(self):
+        cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
+             "daily_calls":1,"google_search":True}
+        response=Mock(status_code=200)
+        response.json.return_value={"candidates":[{"content":{"parts":[{"text":"No grounding"}]},"finishReason":"MAX_TOKENS"}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gemini.httpx,"post",return_value=response) as post:
+            result=gemini.ask(cfg,tmp,"Tell me about research.",require_search=True)
+            self.assertEqual(post.call_count,1)
+            self.assertFalse(result["grounded"])
+            self.assertEqual(result["finish_reason"],"MAX_TOKENS")
+            self.assertIn("not live retrieval",gemini.followup_prompt([],result))
+
+    def test_search_disabled_does_not_retry_or_add_tools(self):
+        cfg={"model":"gemini-3.8-flash","backend":"cloud","project_id":"","api_key":"fake_key",
+             "daily_calls":0,"google_search":False}
+        response=Mock(status_code=200)
+        response.json.return_value={"candidates":[{"content":{"parts":[{"text":"Answer"}]}}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gemini.httpx,"post",return_value=response) as post:
+            self.assertFalse(gemini.ask(cfg,tmp,"Tell me more.",require_search=True)["grounded"])
+            self.assertEqual(post.call_count,1)
+            self.assertNotIn("tools",post.call_args.kwargs["json"])
+
     def test_followup_requires_both_string_fields(self):
         self.assertIsNone(gemini.parse_followup({"next_question":""}))
         self.assertIsNone(gemini.parse_followup({"next_question":False,"knowledge":""}))
