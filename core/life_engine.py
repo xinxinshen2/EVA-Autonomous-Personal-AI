@@ -241,7 +241,13 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
         prompt = json.dumps(data, ensure_ascii=False)
     request = eva.model_request(s, system, prompt, structured=True, stream=True, reasoning=True)
     request["format"] = decision_schema(data["allowed_actions"])
-    if request.get("think") is not True:
+    if request.get("think") is True:
+        # Thinking and final JSON share context and generation space.
+        request["options"]["num_ctx"] = max(8192, request["options"].get("num_ctx", 4096))
+        request["options"]["num_predict"] = 4096
+        request["options"]["temperature"] = .2
+        request["messages"][0]["content"] += "\nReason briefly. Compare only relevant eligible actions, then finish the JSON."
+    else:
         request["options"]["num_predict"] = 480
     return request
 
@@ -250,9 +256,12 @@ def prepare_gemini_followup(eva, transcript, result):
     s = eva.settings()
     if not s.get("life_engine", True) or not s.get("life_exploration", True):
         return None
-    return eva.model_request(s, "You are EVA. Decide if further public knowledge conversation is useful. "
-                             "Return only JSON; do not include owner private details.",
-                             gemini.followup_prompt(transcript, result), structured=True, stream=True)
+    request = eva.model_request(s, "You are EVA. Decide if further public knowledge conversation is useful. "
+                                "Return only JSON; do not include owner private details.",
+                                gemini.followup_prompt(transcript, result), structured=True, stream=True)
+    request["format"] = gemini.followup_schema()
+    request["options"]["num_predict"] = 1024
+    return request
 
 
 def prepare_evaluation(eva, topic, d):
@@ -420,16 +429,20 @@ class LifeEngine:
                                 valid_json = False
                             schema = request.get("format")
                             allowed = schema.get("properties", {}).get("action", {}).get("enum") if isinstance(schema, dict) else None
+                            followup = factory is prepare_gemini_followup
                             valid_decision = valid_json and (allowed is None or parse_decision(raw, allowed) is not None)
+                            if followup:
+                                valid_decision = valid_json and gemini.parse_followup(obj) is not None
                             if valid_decision:
                                 return raw
-                            reason = "invalid or unavailable action" if valid_json and allowed is not None else "invalid JSON"
-                            if attempt or request.get("think") is not True:
+                            reason = ("invalid Gemini follow-up fields" if valid_json and followup else
+                                      "invalid or unavailable action" if valid_json and allowed is not None else "invalid JSON")
+                            if attempt or (request.get("think") is not True and not followup):
                                 log("ERROR", f"Life inference: {reason}; no retry remaining.")
                                 return None
                             log("RETRY", f"Life inference: {reason}; retrying without thinking.")
                             request = {**request, "think": False,
-                                       "options": {**request["options"], "num_predict": 768}}
+                                       "options": {**request["options"], "num_predict": 1024 if followup else 768}}
                         return None
                     finally:
                         eva.STATE["activity"] = "idle"
@@ -494,9 +507,10 @@ class LifeEngine:
         topic = decision["topic"] or "knowledge conversation"
         question = decision["message"] or decision["topic"]
         transcript = []
-        for _ in gemini.turns(cfg["max_turns"]):
+        for turn in gemini.turns(cfg["max_turns"]):
             if not self.valid(epoch) or not eva.settings().get("life_exploration", True):
                 return False
+            log("GEMINI", f"Turn {turn + 1}")
             try:
                 result = await asyncio.to_thread(gemini.ask, cfg, eva.DATA, question, transcript)
             except gemini.GeminiError as exc:
@@ -508,20 +522,33 @@ class LifeEngine:
             del transcript[:-8]
             raw = await self.infer(epoch, prepare_gemini_followup, transcript, result)
             if not raw or not self.valid(epoch):
+                log("GEMINI", "Follow-up unavailable or interrupted; no note saved for this turn.")
                 return False
-            obj = json.loads(raw)
-            note = obj.get("knowledge", "")
-            if isinstance(note, str) and note.strip():
-                await self.locked(epoch, self.store_gemini_note, topic, note, result)
-            question = obj.get("next_question", "")
-            if not isinstance(question, str) or not question.strip():
+            obj = gemini.parse_followup(json.loads(raw))
+            if obj is None:
+                log("WARNING", "Gemini follow-up invalid; no note saved for this turn.")
+                return False
+            note = obj["knowledge"]
+            if note:
+                saved = await self.locked(epoch, self.store_gemini_note, topic, note, result)
+                if not saved:
+                    log("WARNING", "Gemini knowledge save not completed.")
+                    return False
+            else:
+                log("MEMORY", "No knowledge note selected; nothing saved.")
+            question = obj["next_question"]
+            if not question:
+                log("GEMINI", "EVA decides: stop.")
                 break
+            if cfg["max_turns"] and turn + 1 >= cfg["max_turns"]:
+                log("GEMINI", "Conversation stopped at configured turn limit.")
+            else:
+                log("GEMINI", "EVA decides: continue.")
         return True
 
     async def store_gemini_note(self, epoch, topic, note, result):
         if self.valid(epoch):
-            await finish_thread(gemini.save_note, self.eva, topic, note, result)
-            return True
+            return await finish_thread(gemini.save_note, self.eva, topic, note, result)
         return False
 
     async def explore(self, epoch, decision):
