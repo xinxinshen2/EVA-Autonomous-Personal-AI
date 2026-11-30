@@ -7,7 +7,7 @@ Local-first autonomous personal AI companion. **V0.3 prototype** combines Qwen, 
 1. Install Python 3.11/3.12 and Git. Clone this repository.
 2. Double-click `START_EVA.bat`. It creates the Python environment, detects Ollama, installs the official Ollama package through Windows Package Manager (winget) if missing, starts its local inference service, and downloads only missing configured models.
 3. The defaults are `qwen3.5:9b-q4_K_M` and `qwen3-embedding:0.6b`. The first run needs internet access and several GB of free disk space. Existing models and saved model settings are preserved. If winget is unavailable, install Ollama from https://ollama.com/download/windows and retry.
-4. Once setup is ready, EVA opens http://127.0.0.1:8765. On 8 GB VRAM, try 4096 context and thinking off first; switch to a smaller installed model if needed.
+4. Once setup is ready, EVA opens http://127.0.0.1:8765. On 8 GB VRAM, try 4096 context and conversational thinking off first; switch to a smaller installed model if needed.
 5. In Settings, choose personality and interests. Save and run Explore now to try the agent. Enable autonomy only after testing.
 
 EVA currently uses Ollama as its inference engine; no separate model training or paid API is required. The installer and model downloads are skipped on subsequent starts if already present. Setup errors appear in the console; local inference service logs are under the ignored data directory. Windows installation and GPU inference require real-machine verification.
@@ -114,3 +114,7 @@ The city shown above is an example. Default location is opt-in and saved under i
 Every conversational turn starts with a small, separate model-based skill selector using Ollama's structured JSON output. It selects `reply`, `grass`, `weather`, or `both` using the latest message and recent dialogue. No keyword routing is used. Only validated read-only calls execute, and at most one call per registered skill is allowed in that turn. An invalid decision is retried once. The character model then receives actual results and generates the user-facing answer; the selection JSON and tool commands are not chat messages. A normal reply requires an extra short model inference, but does not execute any external skill.
 
 The console prints `Skill decision: reply` (or the selected skill names), followed by actual calls, JSON results and execution times when applicable. Autonomous activity selection continues to use its separate bounded life scheduler. Skill results are transient evidence rather than permanent profile facts. The selector's JSON contract and tool routing have offline unit tests; real model intent selection and live providers must be verified locally.
+
+### Task-specific thinking
+
+For supported Qwen models, skill selection requests thinking with a 1536-token total generation budget. Autonomous planning and public-source evaluation request thinking with a 2048-token budget. These are generation limits, not separate guaranteed thinking budgets. Invalid selector output or malformed structured autonomous/research JSON triggers a bounded non-thinking retry. Everyday replies keep the existing conversational Thinking setting (off by default), and durable memory extraction stays non-thinking. Internal thinking tokens are not shown or saved. Local model compatibility and latency require real-machine verification.
