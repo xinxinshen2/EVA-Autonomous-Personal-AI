@@ -495,6 +495,24 @@ def explore():
     s = settings()
     STATE.update(activity="choosing topic", last_error="")
     try:
+        from skills.gemini import gemini
+        cfg = gemini.config()
+        if cfg is not None:
+            STATE["activity"] = "conversing with Gemini"
+            first = llm(s, "Choose a useful public knowledge question. No owner personal details or secrets. "
+                        "Return JSON with topic and question.", "What would you like to learn?", True)
+            question, topic = first.get("question", ""), str(first.get("topic", "knowledge conversation"))[:80]
+            transcript = []
+            for _ in range(gemini.MAX_TURNS):
+                result = gemini.ask(cfg, DATA, question, transcript)
+                transcript.extend([{"role":"user","text":question},{"role":"model","text":result["text"]}])
+                obj = llm(s, "You are EVA. Continue or stop the public knowledge conversation. Return JSON.",
+                          gemini.followup_prompt(transcript, result), True)
+                gemini.save_note(__import__(__name__, fromlist=["remember"]), topic, obj.get("knowledge", ""), result)
+                question = obj.get("next_question", "")
+                if not isinstance(question, str) or not question.strip():
+                    break
+            return
         if s["publish"]:
             pending = rows("SELECT id FROM discoveries WHERE published=0 ORDER BY created LIMIT 1")
             if pending:
