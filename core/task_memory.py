@@ -64,7 +64,8 @@ def prepare_scan(eva):
         "你是 EVA 的本地任务识别器，不与外部服务通信。只从新用户消息识别明确委托的公开资料查询任务，"
         "例如要求去查、找资讯、调查、搜索某个事实，或明确要求继续此前未完成的查询。普通闲聊、"
         "一般知识问答、仅讨论功能、助手自己的承诺或猜测不算新任务。结合近期对话理解省略指代。"
-        "只有用户明确取消任务时才取消；不要因为助手声称搜索成功就认定完成。"
+        "只有用户明确取消任务时才取消；不要因为助手声称搜索成功就认定完成。已经收到实质查询结果、或明确放弃的旧任务不要重新加入。"
+        "必须有新用户消息支持操作，不能把助手的自述当成用户任务。"
         "将查询转换成独立的公开问题，保留准确作品名、人名和目标，不加入私人信息、聊天内容、"
         "用户身份、账号或密钥。涉及个人数据或无法安全公开的问题不创建。"
         "返回 JSON：operation 为 none/add/cancel，question 为可直接公开询问的独立问题（否则空），"
@@ -126,9 +127,19 @@ def update(eva, task_id, **changes):
     return False
 
 def finish(eva, task_id):
-    state = read(eva)
-    state["tasks"] = [t for t in state["tasks"] if t["id"] != task_id]
-    save(eva,state)
+    """Atomically record the delivered task result and clear its active state."""
+    with eva.db() as c:
+        state = read_db(c)
+        task = next((t for t in state["tasks"] if t["id"] == task_id and t["status"] == "ready"), None)
+        if task is None:
+            return False
+        c.execute("INSERT INTO memories(kind,body,topic,source,created,vector,embed_model) "
+                  "VALUES(?,?,?,?,?,NULL,NULL)", ("assistant", task["report"], "owner_task",
+                  "owner_task:result:" + str(task_id), time.time()))
+        state["tasks"] = [t for t in state["tasks"] if t["id"] != task_id]
+        write_db(c, state)
+    eva.request_sync()
+    return True
 
 def failure(eva, task):
     attempts=task["attempts"]+1
@@ -157,14 +168,17 @@ def result_report(raw, result):
         obj=json.loads(raw)
         if obj.get("answered") is not True or not isinstance(obj.get("answer"),str) or not obj["answer"].strip():
             return None
-        answer=obj["answer"].strip()[:800]
+        answer=obj["answer"].strip()[:650]
+        prefix="主人，之前交代的查询有结果了：\n"+answer+"\n\nGemini 联网来源（尚未独立核实）：\n"
         links=[]
-        for source in result["sources"][:2]:
+        for source in result["sources"][:5]:
             url=source.get("url","")
-            if isinstance(url,str) and url.startswith("https://") and len(url)<=400:
+            if isinstance(url,str) and url.startswith("https://") and len(prefix+"\n".join(links+[url]))<=1750:
                 links.append(url)
+                if len(links)==2:
+                    break
         if not links:
             return None
-        return ("主人，之前交代的查询有结果了：\n"+answer+"\n\nGemini 联网来源（尚未独立核实）：\n"+"\n".join(links))[:1800]
+        return prefix+"\n".join(links)
     except (ValueError,TypeError,AttributeError):
         return None
