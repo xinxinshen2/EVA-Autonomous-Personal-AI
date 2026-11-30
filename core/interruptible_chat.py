@@ -110,9 +110,10 @@ def prepare(eva, batch, ids):
         s, system, timed_prompt, stream=True, history=eva.dialogue_messages(history, now=now))
 
 
-async def generate(eva, request, label="chat"):
+async def generate(eva, request, label="chat", *, capture_analysis=False):
     """Cancellation closes the streaming HTTP request, rather than killing a thread."""
     parts, size, done = [], 0, False
+    reasoning_parts, reasoning_size = [], 0
     request = refresh_request_clock(request)
     final_event = None
     with ThinkingLog(request.get("think") is True, label) as thinking:
@@ -127,6 +128,13 @@ async def generate(eva, request, label="chat"):
                         raise ValueError("Model streaming failed.")
                     message = event.get("message", {})
                     thinking.feed(message)
+                    if capture_analysis:
+                        thought = message.get("thinking", "")
+                        if isinstance(thought, str) and thought:
+                            # Keep bounded transient analysis, never persistent console logs.
+                            chunk = thought[:max(0, 24000 - reasoning_size)]
+                            reasoning_parts.append(chunk)
+                            reasoning_size += len(chunk)
                     token = message.get("content", "")
                     if not isinstance(token, str):
                         raise ValueError("Invalid model token.")
@@ -140,6 +148,9 @@ async def generate(eva, request, label="chat"):
                         break
     log_generation_end(final_event, request, label)
     answer = "".join(parts).strip()
+    if capture_analysis and done:
+        return {"content": answer, "thinking": "".join(reasoning_parts).strip(),
+                "done_reason": (final_event or {}).get("done_reason", "unknown")}
     if not done or (not answer and not request.get("format")):
         raise ValueError("Incomplete or empty response.")
     return answer
