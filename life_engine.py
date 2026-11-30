@@ -74,10 +74,14 @@ def context(eva, started, last_explore_attempt=0):
             allowed.append("share")
     if s.get("life_exploration", True) and now - max(last_explore_attempt, last_discovery or 0) >= EXPLORE_COOLDOWN:
         allowed.append("explore")
-    if s.get("life_reflection", True) and (notes or recent) and now - (last_reflection or 0) >= REFLECT_COOLDOWN:
+    last_note = eva.rows("SELECT MAX(created) AS t FROM memories WHERE kind IN ('profile_note','knowledge')")[0]["t"]
+    has_new_evidence = max(last_note or 0, last_discovery or 0) > (last_reflection or 0)
+    if s.get("life_reflection", True) and has_new_evidence and now - (last_reflection or 0) >= REFLECT_COOLDOWN:
         allowed.append("reflect")
     data = {
         "session_uptime_seconds": seconds_since(now, started),
+        "seconds_since_last_autonomous_activity": seconds_since(now, eva.STATE.get("life_last_activity_at", 0)),
+        "last_autonomous_action": eva.STATE.get("life_last_action", ""),
         "seconds_since_user_message": seconds_since(now, last_user),
         "seconds_since_own_message": seconds_since(now, last_bot),
         "conversation_idle_seconds": seconds_since(now, max(last_user or 0, last_bot or 0, started)),
@@ -198,13 +202,14 @@ class LifeEngine:
         self.epoch = 0
         self.ready = False
         self.started = time.time()
-        self.last_explore_attempt = 0
+        self.last_explore_attempt = eva.STATE.get("life_last_explore", 0)
 
     def on_input(self):
         self.epoch += 1
         self.ready = False
         self.changed.set()
         self.eva.STATE["life_next_wake"] = 0
+        self.eva.STATE["life_intention"] = ""
 
     def after_reply(self):
         if not self.inbox.pending:
@@ -391,6 +396,8 @@ class LifeEngine:
             if not self.valid(epoch):
                 return
             eva.STATE["life_last_action"] = action if done else action + " (skipped)"
+            if done and action != "rest":
+                eva.STATE["life_last_activity_at"] = time.time()
             # No tight wake-up loops after invalid/failed actions or a rest decision.
             delay = max(decision["delay_seconds"], 60 if action == "rest" else MIN_DELAY) if done else max(decision["delay_seconds"], RETRY_DELAY)
             hint = decision["hint"]
