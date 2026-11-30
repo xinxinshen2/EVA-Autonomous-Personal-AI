@@ -941,13 +941,20 @@ def run_chat(body, emit=None):
         s = settings()
         received_at = time.time()
         history = list(reversed(rows("SELECT kind,body,created,topic,source FROM memories WHERE kind IN ('user','assistant') ORDER BY id DESC LIMIT 6")))
-        memory = retrieve(msg, s)
-        system = conversation_system(s, memory, history, [received_at])
-        dialogue = dialogue_messages(history)
-        if emit is None:
-            answer = llm(s, system, msg, history=dialogue)
+        import grass
+        grass_query = grass.wants_check(msg)
+        if grass_query:
+            answer = grass.format_result(grass.check_status())
+            if emit is not None:
+                emit({"type": "delta", "text": answer})
         else:
-            answer = llm_stream(s, system, msg, emit, history=dialogue)
+            memory = retrieve(msg, s)
+            system = conversation_system(s, memory, history, [received_at])
+            dialogue = dialogue_messages(history)
+            if emit is None:
+                answer = llm(s, system, msg, history=dialogue)
+            else:
+                answer = llm_stream(s, system, msg, emit, history=dialogue)
         if emit is not None:
             emit({"type": "saving"})
         vectors = [embed(text, s) for text in (msg, answer)]
@@ -962,7 +969,8 @@ def run_chat(body, emit=None):
         source = "chat:" + ":".join(str(i) for i in ids)
         request_sync()
         try:
-            extract_cognitive_memory(s, msg, answer, recent=history, source=source)
+            if not grass_query:
+                extract_cognitive_memory(s, msg, answer, recent=history, source=source)
         except Exception:
             # Raw conversation is already committed; extraction is best effort.
             pass
