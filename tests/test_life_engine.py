@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from core import eva
+from core import eva, autonomous_memory as am
 from core.interruptible_chat import Inbox
-from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation, prepare_gemini_analysis, prepare_gemini_followup
+from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation, prepare_gemini_analysis, prepare_gemini_followup, prepare_gemini_topic, parse_gemini_topic
 
 
 class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -67,6 +67,67 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         eva.save_settings(eva.settings() | {"life_exploration": True})
         _, _, data, _ = context(eva, self.worker.started, time.time())
         self.assertNotIn("explore", data["allowed_actions"])
+
+    def test_owner_notes_have_independent_budget(self):
+        now = time.time()
+        with eva.db() as c:
+            c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                      ("profile_note", "Owner prefers quiet evenings", "", "test", now-100))
+            for i in range(12):
+                c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                          ("knowledge", "Local AI note "+str(i), "local AI", "gemini:conversation", now+i))
+        _, _, data, _ = context(eva, self.worker.started)
+        self.assertEqual(data["owner_memory"][0]["body"], "Owner prefers quiet evenings")
+        self.assertEqual(len(data["learned_knowledge"]), am.KNOWLEDGE_RECENT)
+        self.assertEqual(data["explored_topics"][0]["note_count"], 12)
+        prompt = json.loads(prepare_decision(eva, self.worker.started, 0, "wake", "")["messages"][-1]["content"])
+        self.assertIn("Owner prefers quiet evenings", json.dumps(prompt["owner_memory"]))
+
+    def test_recall_prioritizes_owner_evidence_and_excludes_current_dialogue(self):
+        with eva.db() as c:
+            c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                      ("user", "I prefer travel by train", "", "", time.time()-100))
+            for i in range(10):
+                c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                          ("assistant", "unrelated "+str(i), "", "", time.time()-50+i))
+            c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                      ("user", "train travel", "", "", time.time()))
+            c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                      ("knowledge", "train travel", "", "", time.time()))
+        _, _, data, _ = context(eva, self.worker.started)
+        self.assertTrue(any(x["text"] == "I prefer travel by train" for x in data["related_owner_memory"]))
+        self.assertTrue(all(x["kind"] in ("user","profile_note") for x in data["related_owner_memory"]))
+        self.assertFalse(any(x["text"] == "train travel" for x in data["related_owner_memory"]))
+
+    def test_independent_exploration_has_no_private_owner_text(self):
+        eva.remember("profile_note", "private owner preference", eva.settings() | {"embedding": ""})
+        eva.remember("knowledge", "AI knowledge", eva.settings() | {"embedding": ""}, "local AI")
+        am.record_attempt(eva, "local AI", "How does local inference work?")
+        request = prepare_gemini_topic(eva)
+        data = json.loads(request["messages"][-1]["content"])
+        self.assertEqual(data["requested_public_theme"], "")
+        self.assertEqual(data["recent_opening_attempts"][0]["topic"], "local AI")
+        self.assertNotIn("private owner preference", request["messages"][-1]["content"])
+        self.assertFalse(request.get("think", False))
+        self.assertTrue(am.duplicate_question("How does local inference work!", am.exploration_history(eva)))
+        self.assertFalse(am.duplicate_question("Why do octopuses change color?", am.exploration_history(eva)))
+        self.assertIsNone(parse_gemini_topic({"topic":"AI","question":"The draft says to ask about AI."}))
+        self.assertIsNotNone(parse_gemini_topic({"topic":"marine biology","question":"Why do octopuses change color?"}))
+
+    async def test_duplicate_opening_is_reselected_before_external_call(self):
+        am.record_attempt(eva, "local AI", "How does local inference work?")
+        decision = parse_decision('{"action":"explore","delay_seconds":300}')
+        cfg = {"api_key":"test", "max_turns":1}
+        with patch.object(self.worker, "infer", new_callable=AsyncMock,
+                    side_effect=['{"topic":"local AI","question":"How does local inference work?"}',
+                                 '{"topic":"nature","question":"Why do octopuses change color?"}',
+                                 {"content":"interesting", "thinking":"", "done_reason":"stop"},
+                                 '{"next_question":"","knowledge":""}']), \
+                patch("core.life_engine.gemini.ask", return_value={"text":"An answer"}) as ask:
+            self.assertTrue(await self.worker.explore_gemini(0, decision, cfg))
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.args[2], "Why do octopuses change color?")
+        self.assertEqual(am.exploration_history(eva)["recent_attempts"][0]["topic"], "nature")
 
     def test_startup_context_does_not_require_greeting(self):
         request = prepare_decision(eva, self.worker.started, 0, "startup", "")
