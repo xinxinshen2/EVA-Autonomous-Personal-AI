@@ -119,3 +119,7 @@ The console prints `Skill decision: reply` (or the selected skill names), follow
 
 For supported Qwen models, skill selection uses non-thinking structured output with a 256-token generation budget. Autonomous planning and public-source evaluation request thinking with a 2048-token budget. These are generation limits, not separate guaranteed thinking budgets. Invalid selector output triggers one structured retry; malformed autonomous/research JSON triggers a bounded non-thinking retry. Everyday replies keep the existing conversational Thinking setting (off by default), and durable memory extraction stays non-thinking. Internal thinking tokens are not shown or saved. Local model compatibility and latency require real-machine verification.
 
+
+### Temporal context and recall
+
+Chat history and current inputs retain their original recorded message times, with elapsed seconds calculated by Python at inference preparation. Retrieved memory excerpts include their original recording timestamps, including archived records when available. Memory extraction distinguishes reported event time from message and memory recording time, and autonomous planning receives timestamped recent dialogue and notes. Current input records are excluded from historical retrieval. This is time-aware evidence for model reasoning, not a guarantee of exact event recall or model compliance. Existing memory records are not rewritten and no new memory schema is required.
