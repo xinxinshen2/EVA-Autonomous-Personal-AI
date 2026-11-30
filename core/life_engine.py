@@ -74,7 +74,7 @@ def cooldown_remaining(now, stamp, cooldown):
     return max(0, math.ceil(stamp + cooldown - now))
 
 
-def context(eva, started, last_explore_attempt=0, *, recall_archive=False):
+def context(eva, started, last_explore_attempt=0, manual_action=None, *, recall_archive=False):
     s = eva.settings()
     now = time.time()
     history = list(reversed(eva.rows(
@@ -108,16 +108,16 @@ def context(eva, started, last_explore_attempt=0, *, recall_archive=False):
             allowed.append("share")
     knowledge_channel = gemini.status(eva.DATA)
     can_explore = knowledge_channel["mode"] == "legacy" or (knowledge_channel["mode"] == "gemini" and (knowledge_channel["remaining_calls_today"] is None or knowledge_channel["remaining_calls_today"] > 0))
-    if s.get("life_exploration", True) and can_explore and now - max(last_explore_attempt, last_discovery or 0) >= EXPLORE_COOLDOWN:
+    if s.get("life_exploration", True) and can_explore and (manual_action == "explore" or now - max(last_explore_attempt, last_discovery or 0) >= EXPLORE_COOLDOWN):
         allowed.append("explore")
     last_note = eva.rows("SELECT MAX(created) AS t FROM memories WHERE kind IN ('profile_note','knowledge')")[0]["t"]
     has_new_evidence = max(last_note or 0, last_discovery or 0) > (last_reflection or 0)
-    if s.get("life_reflection", True) and has_new_evidence and now - (last_reflection or 0) >= REFLECT_COOLDOWN:
+    if s.get("life_reflection", True) and has_new_evidence and (manual_action == "reflect" or now - (last_reflection or 0) >= REFLECT_COOLDOWN):
         allowed.append("reflect")
-    if grass.due():
+    if (grass.available() if manual_action == "grass_check" else grass.due()):
         allowed.append("grass_check")
     previous_grass = grass.last_status() if grass.available() else {}
-    if weather.due():
+    if (weather.available() if manual_action == "weather_check" else weather.due()):
         allowed.append("weather_check")
     previous_weather = weather.last_status() if weather.available() else {}
     weather_age = seconds_since(now, previous_weather.get("checked_at", 0))
@@ -181,7 +181,7 @@ def context(eva, started, last_explore_attempt=0, *, recall_archive=False):
 
 
 def prepare_decision(eva, started, last_explore_attempt, phase, hint, forced_action=None):
-    s, history, data, _ = context(eva, started, last_explore_attempt, recall_archive=(phase != "plan"))
+    s, history, data, _ = context(eva, started, last_explore_attempt, forced_action if phase == "manual_action" else None, recall_archive=(phase != "plan"))
     if not s.get("life_engine", True):
         return None
     if forced_action is not None:
@@ -641,9 +641,9 @@ class LifeEngine:
         print("Life engine delivered " + action + ".", flush=True)
         return True
 
-    async def reflect(self, epoch, decision):
+    async def reflect(self, epoch, decision, manual_action=None):
         eva = self.eva
-        s, _, data, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt)
+        s, _, data, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt, manual_action)
         if not self.valid(epoch) or "reflect" not in data["allowed_actions"] or not decision["reflection"]:
             return False
         await finish_thread(eva.remember, "reflection", decision["reflection"],
@@ -777,9 +777,9 @@ class LifeEngine:
             return bool(saved)
         return False
 
-    async def check_grass(self, epoch):
+    async def check_grass(self, epoch, manual=False):
         # Browser I/O needs neither Ollama nor the foreground model lock.
-        if not grass.due() or not self.valid(epoch):
+        if not self.valid(epoch) or not (grass.available() if manual else grass.due()):
             return False
         self.eva.STATE["life_status"] = "checking Grass"
         started = time.monotonic()
@@ -798,9 +798,12 @@ class LifeEngine:
         await finish_thread(grass.mark_login_notified)
         return True
 
-    async def execute(self, epoch, decision):
-        _, _, data, _ = await finish_thread(context, self.eva, self.started, self.last_explore_attempt)
+    async def execute(self, epoch, decision, manual_action=None):
         action = decision["action"]
+        # Only the scheduler's explicit owner-selected action can bypass its own cooldown.
+        if manual_action != action:
+            manual_action = None
+        _, _, data, _ = await finish_thread(context, self.eva, self.started, self.last_explore_attempt, manual_action)
         if not self.valid(epoch):
             return False
         if action not in data["allowed_actions"]:
@@ -811,13 +814,13 @@ class LifeEngine:
         if action in ("chat", "share"):
             return await self.locked(epoch, self.deliver, decision)
         if action == "reflect":
-            return await self.locked(epoch, self.reflect, decision)
+            return await self.locked(epoch, self.reflect, decision, manual_action)
         if action == "explore":
             return await self.explore(epoch, decision)
         if action == "grass_check":
-            return await self.check_grass(epoch)
+            return await self.check_grass(epoch, manual=True) if manual_action == "grass_check" else await self.check_grass(epoch)
         if action == "weather_check":
-            if not self.valid(epoch) or not weather.due():
+            if not self.valid(epoch) or not (weather.available() if manual_action == "weather_check" else weather.due()):
                 return False
             self.eva.STATE["life_status"] = "checking weather"
             started = time.monotonic()
@@ -842,7 +845,8 @@ class LifeEngine:
         if immediate_phase:
             delay, hint = 0, ""
             log("LIFE", "Session just started; choosing first activity now." if immediate_phase == "startup"
-                else "Manual wake; choosing an activity now.")
+                else "Manual wake; choosing an activity now." if forced_action is None
+                else "Manual wake; owner-selected action " + forced_action + " (cooldown bypass).")
         else:
             raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, "plan", "")
             decision = parse_decision(raw) if raw else None
@@ -866,7 +870,7 @@ class LifeEngine:
             if selected in ("explore", "rest", "grass_check", "weather_check"):
                 # These need no model-generated action arguments. In Gemini
                 # mode, exploration chooses its topic in its own next stage.
-                _, _, data, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt)
+                _, _, data, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt, selected)
                 if not self.valid(epoch):
                     return
                 if selected not in data["allowed_actions"]:
@@ -893,7 +897,8 @@ class LifeEngine:
             action = decision["action"]
             log("DECISION", f"Life action: {action}; proposed next delay {decision['delay_seconds']}s; {decision['hint']}")
             try:
-                done = await self.execute(epoch, decision)
+                done = (await self.execute(epoch, decision, selected) if selected is not None
+                        else await self.execute(epoch, decision))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
