@@ -31,9 +31,9 @@ function readGrass() {
   const vis = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
   const clean = s => String(s||"").replace(/\s+/g," ").trim().toLowerCase();
   const number = s => {
-    const m = String(s||"").match(/^\s*(\d[\d,]*(?:\.\d+)?)\s*(?:points?|pts|%)?\s*$/i);
+    const m = String(s||"").match(/^\s*(\d[\d,]*(?:\.\d+)?)\s*([kmb])?\s*(?:points?|pts|%)?\s*$/i);
     if (!m) return null;
-    const v=Number(m[1].replace(/,/g,""));
+    const v=Number(m[1].replace(/,/g,""))*({k:1e3,m:1e6,b:1e9}[String(m[2]||"").toLowerCase()]||1);
     return Number.isFinite(v)&&v>=0&&v<=1e15?v:null;
   };
   const state = s => {
@@ -52,12 +52,8 @@ function readGrass() {
   if (loginPath || loginForm || loginButton) return {status:"login_required"};
   if (!hasNetworks) return {status:"dashboard_unrecognized"};
   const labels = {
-    epoch_points:/^epoch(?:\s+\d+)?\s+(?:total\s+)?(?:earnings|points)\s*:?\s*(.*)$/i,
-    today_points:/^(?:today(?:['’]s)?\s+(?:total\s+)?(?:earnings|points)|(?:earnings|points)\s+today)\s*:?\s*(.*)$/i,
     epoch_network_points:/^epoch(?:\s+\d+)?\s+network\s+(?:earnings|points)\s*:?\s*(.*)$/i,
-    epoch_uptime_points:/^epoch(?:\s+\d+)?\s+uptime\s+(?:earnings|points)\s*:?\s*(.*)$/i,
-    today_network_points:/^(?:today(?:['’]s)?\s+network\s+(?:earnings|points)|network\s+(?:earnings|points)\s+today)\s*:?\s*(.*)$/i,
-    today_uptime_points:/^(?:today(?:['’]s)?\s+uptime\s+(?:earnings|points)|uptime\s+(?:earnings|points)\s+today)\s*:?\s*(.*)$/i
+    epoch_uptime_points:/^epoch(?:\s+\d+)?\s+uptime\s+(?:earnings|points)\s*:?\s*(.*)$/i
   };
   const points={}, lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   for(let i=0;i<lines.length;i++){
@@ -71,21 +67,19 @@ function readGrass() {
     const h=Array.from(table.querySelectorAll('thead th,[role="columnheader"]')).map(e=>clean(e.innerText));
     const si=h.indexOf("network score");
     if(si<0||!h.some(x=>["ip","ip address"].includes(x)))continue;
-    const pi=h.findIndex(x=>["uptime points earned","points earned","uptime points"].includes(x));
-    const ci=h.findIndex(x=>["status","connection","connection status"].includes(x));
+    let ci=h.findIndex(x=>["status","connection","connection status"].includes(x));
+    // The Grass status header is a Wi-Fi icon before Network Name.
+    if(ci<0 && h[1]==="network name")ci=0;
     const rows=[];
     for(const row of Array.from(table.querySelectorAll('tbody tr,[role="row"]')).filter(vis).slice(0,500)){
       const cells=Array.from(row.querySelectorAll('td,[role="cell"],[role="gridcell"]'));
       if(!cells.length)continue;
       if(cells.length!==h.length){rows.length=0;break;}
-      const statusLabels=Array.from(row.querySelectorAll('[aria-label],[title],[data-state]'))
+      const statusLabels=Array.from((ci>=0?cells[ci]:row).querySelectorAll('[aria-label],[title],[data-state]'))
         .flatMap(e=>["aria-label","title","data-state"].map(a=>e.getAttribute(a)));
       if(ci>=0)statusLabels.push(cells[ci].innerText);
       const known=new Set(statusLabels.map(state).filter(x=>x!=="unknown"));
-      const score=number(cells[si].innerText);
-      rows.push({status:known.size===1?[...known][0]:"unknown",
-        network_score:score!==null&&score<=100?score:null,
-        uptime_points:pi<0?null:number(cells[pi].innerText)});
+      rows.push({status:known.size===1?[...known][0]:"unknown"});
     }
     if(rows.length){if(networks!==null)return {status:"dashboard_unrecognized"};networks=rows;}
   }
@@ -111,7 +105,7 @@ async function readTab() {
             const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:readGrass});
             last=r?.result||last;
             if(["login_required","access_blocked"].includes(last.status))return last;
-            if(last.status==="partial"&&last.networks&&Object.keys(last.points||{}).length)return last;
+            if(last.status==="partial"&&last.networks?.every(n=>n.status!=="unknown")&&last.points?.epoch_network_points!=null&&last.points?.epoch_uptime_points!=null)return last;
           }catch(_){/* loading or inaccessible tab; never inject outside the granted sites */}
         }
       }
