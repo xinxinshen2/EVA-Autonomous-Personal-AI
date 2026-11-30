@@ -4,7 +4,7 @@ import re
 import sys
 import threading
 
-COLORS = {"THINKING": "95", "DECISION": "96", "SKILL": "93",
+COLORS = {"THINKING": "38;2;240;210;255", "DECISION": "96", "SKILL": "93",
           "RESULT": "92", "WARNING": "91", "LIFE": "94"}
 RESET = "\x1b[0m"
 _LOCK = threading.RLock()

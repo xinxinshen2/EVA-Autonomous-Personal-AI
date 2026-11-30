@@ -32,7 +32,7 @@ class ConsoleLogTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out), patch("core.console_log.supports_color", return_value=True):
             log("THINKING", "text\x1b[2J")
-        self.assertEqual(out.getvalue(), "\x1b[95m[THINKING] text[2J\x1b[0m\n")
+        self.assertEqual(out.getvalue(), "\x1b[38;2;240;210;255m[THINKING] text[2J\x1b[0m\n")
 
     def test_cancellation_flushes_partial_thought(self):
         out = io.StringIO()
