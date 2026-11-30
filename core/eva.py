@@ -254,7 +254,12 @@ def llm(s, system, prompt, structured=False, history=(), reasoning=False, schema
     request = model_request(s, system, prompt, structured, history=history, reasoning=reasoning)
     if schema is not None:
         request["format"] = schema
-        request["options"]["num_predict"] = 1024
+        if request.get("think") is True:
+            request["options"]["num_ctx"] = max(8192, request["options"].get("num_ctx", 4096))
+            request["options"]["num_predict"] = 2048
+            request["options"]["temperature"] = .2
+        else:
+            request["options"]["num_predict"] = 1024
     request = refresh_request_clock(request)
     r = httpx.post(OLLAMA + "/api/chat", json=request, timeout=240, trust_env=False)
     r.raise_for_status()
@@ -517,7 +522,7 @@ def explore():
                 for attempt in range(2):
                     try:
                         obj = gemini.parse_followup(llm(s, gemini.EXTERNAL_ROLE + " Continue or stop the public knowledge conversation. Return JSON.",
-                            gemini.followup_prompt(transcript, result), True, schema=gemini.followup_schema()))
+                            gemini.followup_prompt(transcript, result), True, reasoning=(attempt == 0), schema=gemini.followup_schema()))
                     except (ValueError, TypeError):
                         obj = None
                     if obj is not None:
