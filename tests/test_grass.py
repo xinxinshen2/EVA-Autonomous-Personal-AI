@@ -2,9 +2,8 @@ import json
 import tempfile
 import threading
 import time
-import socket
-import urllib.request
-import urllib.error
+import io
+import struct
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -100,46 +99,22 @@ class GrassTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 grass.validate_extension_result(payload)
 
-    def test_loopback_job_authentication_and_result(self):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1",0))
-            port=sock.getsockname()[1]
-        key="a"*64
-        received=[]
-        worker=threading.Thread(target=lambda:received.append(grass.bridge_check(key,wait=5,port=port)))
-        worker.start()
-        base=f"http://127.0.0.1:{port}"
-        def request(path, secret=key, origin=grass.EXTENSION_ORIGIN, data=None):
-            headers={"X-EVA-Grass-Key":secret,"Origin":origin}
-            raw=None
-            if data is not None:
-                headers["Content-Type"]="application/json"
-                raw=json.dumps(data).encode()
-            with urllib.request.urlopen(urllib.request.Request(base+path,data=raw,headers=headers),timeout=2) as r:
-                return json.load(r)
-        try:
-            for i in range(30):
-                try:
-                    request("/job",secret="b"*64)
-                except urllib.error.HTTPError as exc:
-                    self.assertEqual(exc.code,403)
-                    break
-                except urllib.error.URLError:
-                    time.sleep(.05)
-            else:
-                self.fail("Bridge did not start")
-            with self.assertRaises(urllib.error.HTTPError) as cm:
-                request("/job",origin="https://example.com")
-            self.assertEqual(cm.exception.code,403)
-            ident=request("/job")["id"]
-            self.assertIsNone(request("/job")["id"])
-            with self.assertRaises(urllib.error.HTTPError):
-                request("/result",data={"id":"wrong","result":{"status":"login_required"}})
-            self.assertTrue(request("/result",data={"id":ident,"result":{"status":"login_required"}})["ok"])
-        finally:
-            worker.join(6)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(received[0]["status"],"login_required")
+    def test_native_message_round_trip(self):
+        stream = io.BytesIO()
+        grass.native_write(stream, {"type":"check", "id":"a"*32})
+        stream.seek(0)
+        self.assertEqual(grass.native_read(stream), {"type":"check", "id":"a"*32})
+
+    def test_native_message_rejects_bad_frame(self):
+        for raw in (struct.pack("<I", 128001), struct.pack("<I", 2)+b"[]",
+                    struct.pack("<I", 20)+b"{}"):
+            with self.assertRaises((ValueError, EOFError)):
+                grass.native_read(io.BytesIO(raw))
+
+    def test_pipe_address_is_local_and_key_specific(self):
+        self.assertTrue(grass.pipe_address("a"*64).startswith(r"\\.\pipe\EVA-Grass-"))
+        self.assertNotEqual(grass.pipe_address("a"*64), grass.pipe_address("b"*64))
+        self.assertNotIn("a"*64, grass.pipe_address("a"*64))
 
 if __name__ == "__main__":
     unittest.main()
