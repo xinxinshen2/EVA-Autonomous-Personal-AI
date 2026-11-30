@@ -94,3 +94,17 @@ On Windows, if permitted by the service, stop EVA and run `SETUP_GRASS.bat`. Thi
 The native host waits for authenticated requests over a local Windows named pipe. No TCP listener, HTTP wake page, periodic polling, or arbitrary browser commands are used. A small native process and extension connection remain open while Chrome is running, but only an actual check opens an inactive Grass dashboard tab, reads visible values, and closes its own tab. The pairing secret and host registration manifest are generated locally under ignored `secrets/`. Do not share the pairing code. No cookies, credentials, raw page text, IP addresses or device names are returned.
 
 Run `.venv\Scripts\python.exe grass.py` for compact JSON containing the connection count and epoch earnings. EVA can call the same function from conversation or its autonomous activity cycle. Unknown values remain null; the tool does not infer online counts from the number of rows. Login-required notifications are deduplicated. Run `grass.py --disable` to disable EVA checks, or remove the extension to close the native connection. Automatic results are cached locally under ignored data/grass; ordinary explicit chat replies may sync to private memory. The live authenticated page layout and Windows native connection require verification on the owner's machine.
+
+### Optional weather skill
+
+`skills/weather/weather.py` is a standalone, read-only [Open-Meteo](https://open-meteo.com/) weather tool for personal non-commercial use. No API key, browser, local listening port or extra package is required. It returns current model-based weather, daily forecasts and upcoming hourly precipitation probabilities in JSON. Queries are sent only to the provider's geocoding and forecast APIs, using a city name or its coordinates. Location search uses the provider's top-ranked match and reports the resolved location; use a country qualifier when needed.
+
+From the project directory, run:
+
+```bat
+.venv\Scripts\python.exe skills\weather\weather.py "Klang, MY"
+.venv\Scripts\python.exe skills\weather\weather.py --set-default "Klang, MY"
+.venv\Scripts\python.exe skills\weather\weather.py --days 7
+````
+
+The city shown above is an example. Default location is opt-in and saved under ignored `data/weather/`; it is not inferred from GPS or uploaded by the skill. Once configured, ask EVA about today's or tomorrow's weather, or give an explicit city. The autonomous life engine may choose a weather check after a 30-minute cooldown, not on a fixed timer. Forecasts are time-sensitive estimates, not official warnings or guaranteed conditions. Clear the local default with `--disable`. Unit tests mock the API; live requests need network access and real integration verification.
