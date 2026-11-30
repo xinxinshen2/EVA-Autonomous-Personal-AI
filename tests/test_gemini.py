@@ -97,6 +97,13 @@ class GeminiTests(unittest.TestCase):
         with self.assertRaises(gemini.GeminiError):
             gemini.safe_question(key)
 
+    def test_external_recipient_validation(self):
+        self.assertIsNone(gemini.parse_opening({"question":"主人，您让我去探索新资讯。"}))
+        self.assertIsNone(gemini.parse_opening({"question":"Master, what would you like?"}))
+        self.assertEqual(gemini.parse_opening({"question":"Gemini，你对本地 AI 有什么看法？"}),
+                         "Gemini，你对本地 AI 有什么看法？")
+        self.assertIsNone(gemini.parse_followup({"next_question":"主人，您喜欢吗？","knowledge":"note"}))
+
     def test_private_identifier(self):
         with self.assertRaises(gemini.GeminiError):
             gemini.safe_question("email person@example.com")
