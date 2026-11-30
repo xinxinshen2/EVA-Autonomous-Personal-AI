@@ -68,7 +68,7 @@ def context(eva, started, last_explore_attempt=0):
         "AND created>? AND NOT EXISTS (SELECT 1 FROM memories m WHERE "
         "m.source='autonomous:discovery:'||d.id) ORDER BY created DESC LIMIT 5",
         (s["threshold"], now - 7*86400))
-    notes = eva.rows("SELECT kind,body FROM memories WHERE kind IN ('profile_note','knowledge') "
+    notes = eva.rows("SELECT kind,body,created FROM memories WHERE kind IN ('profile_note','knowledge') "
                      "ORDER BY id DESC LIMIT 6")
     allowed = ["rest"]
     if s.get("autonomous_followup", True) and unanswered < MAX_UNANSWERED:
@@ -122,12 +122,14 @@ def context(eva, started, last_explore_attempt=0):
         "allowed_actions": allowed, "allowed_topics": list(eva.TOPICS),
         "curiosity": s["curiosity"],
         "recent_dialogue": [{"speaker": r["kind"], "text": r["body"][:220],
-                             "time": eva.local_timestamp(r["created"]), "topic": r["topic"]} for r in history],
+                             "time": eva.local_timestamp(r["created"]), "seconds_ago": eva.elapsed_seconds(r["created"], now), "topic": r["topic"]} for r in history],
         "recent_discoveries": [{"id": r["id"], "topic": r["topic"], "title": r["title"][:140],
                                 "summary": r["summary"][:200]} for r in recent],
         "unshared_discoveries": [{"id": r["id"], "topic": r["topic"], "title": r["title"][:140],
                                  "summary": r["summary"][:240]} for r in unshared],
-        "private_notes": [{"kind": r["kind"], "body": r["body"][:180]} for r in notes],
+        "private_notes": [{"kind": r["kind"], "body": r["body"][:180],
+                            "recorded_at": eva.local_timestamp(r["created"]),
+                            "seconds_since_recorded": eva.elapsed_seconds(r["created"], now)} for r in notes],
         "topic_feedback": eva.rows("SELECT topic,score FROM preferences ORDER BY score DESC LIMIT 8"),
     }
     return s, history, data, unshared
@@ -156,7 +158,7 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
         "and only the fields needed: topic for explore, message for chat/share, discovery_id "
         "for share, reflection for reflect. Use the user's language for message/reflection.\n"
         "Configured character:\n" + str(s.get("identity") or "")[:1200] +
-        "\n" + eva.conversation_clock(history[-3:]) +
+        "\n" + eva.conversation_clock() + "\n" + eva.TIME_RULE +
         "\nExplicit profile: " + str(s.get("profile") or "")[:200])
     # Keep bounded data valid JSON, prioritize activity timings and available choices.
     data["phase"] = phase
