@@ -52,6 +52,17 @@ def split_reply(text, limit=1900):
     return parts
 
 
+def handle_control_message(text, life):
+    """Exact owner-only control command, consumed before normal chat processing."""
+    if text.strip().casefold() != "!wake":
+        return False
+    if life is None:
+        print("[LIFE] Manual wake ignored: Life Engine not ready.", flush=True)
+    else:
+        life.wake_now()
+    return True
+
+
 async def serve(token, owner_id):
     import discord
     from core import eva
@@ -69,6 +80,7 @@ async def serve(token, owner_id):
     poll_task = None
     chat_task = None
     followup_task = None
+    followups = None
     inbox = Inbox()
     cursor = discord.utils.time_snowflake(datetime.now(timezone.utc), high=True)
     seen = OrderedDict()
@@ -92,6 +104,8 @@ async def serve(token, owner_id):
                 await owner_channel.send("Please send at most 4000 characters at once.")
             except discord.HTTPException:
                 print("Owner DM length notice failed.", flush=True)
+            return
+        if handle_control_message(msg, followups):
             return
         print("Owner DM received.", flush=True)
         inbox.add(message.id, msg)
@@ -119,7 +133,7 @@ async def serve(token, owner_id):
 
     @client.event
     async def on_ready():
-        nonlocal startup_initialized, owner_channel, poll_task, chat_task, followup_task
+        nonlocal startup_initialized, owner_channel, poll_task, chat_task, followup_task, followups
         print("EVA Discord connected. Owner-only DMs. No web server.", flush=True)
         print("Discord bridge: interruptible chat + unified life engine + gateway/history fallback; discord.py " + discord.__version__, flush=True)
         if startup_initialized:

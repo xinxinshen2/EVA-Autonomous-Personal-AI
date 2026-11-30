@@ -103,6 +103,41 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.worker.startup_pending)
         self.assertFalse(self.worker.valid(0))
 
+    async def test_manual_wake_interrupts_rest_and_acts_immediately(self):
+        task = asyncio.create_task(self.worker.wait_until(0, 600))
+        await asyncio.sleep(0)
+        self.assertTrue(self.worker.wake_now())
+        self.assertFalse(await asyncio.wait_for(task, 1))
+        self.assertEqual(eva.STATE["life_next_wake"], 0)
+        self.assertTrue(self.worker.wake_now())  # coalesce pending requests
+        self.assertEqual(self.worker.epoch, 1)
+        decision = '{"action":"rest","delay_seconds":120,"hint":"quiet"}'
+        with patch.object(self.worker, "infer", new_callable=AsyncMock, return_value=decision) as infer, \
+                patch.object(self.worker, "execute", new_callable=AsyncMock, return_value=True) as execute, \
+                patch.object(self.worker, "wait_until", new_callable=AsyncMock, return_value=False) as wait:
+            await self.worker.session(1)
+            self.assertEqual(infer.await_args.args[-2], "manual_wake")
+            self.assertEqual(execute.await_args.args[1]["action"], "rest")
+            wait.assert_awaited_once_with(1, 120)
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.worker.manual_wake_pending)
+        self.assertEqual(eva.rows("SELECT id FROM memories"), [])
+
+    def test_manual_wake_respects_disabled_engine_and_pending_chat(self):
+        eva.save_settings(eva.settings() | {"life_engine": False})
+        self.assertFalse(self.worker.wake_now())
+        eva.save_settings(eva.settings() | {"life_engine": True})
+        self.inbox.add(100, "message")
+        self.assertFalse(self.worker.wake_now())
+        self.assertFalse(self.worker.manual_wake_pending)
+
+    def test_manual_wake_context(self):
+        request = prepare_decision(eva, self.worker.started, 0, "manual_wake", "")
+        data = json.loads(request["messages"][-1]["content"])
+        self.assertEqual(data["phase"], "manual_wake")
+        self.assertIn("control event", data["instruction"])
+        self.assertIn("Rest remains valid", data["instruction"])
+
     async def test_new_input_invalidates_timer(self):
         task = asyncio.create_task(self.worker.wait_until(0, 600))
         await asyncio.sleep(0)

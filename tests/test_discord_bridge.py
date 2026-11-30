@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from integrations.discord_bridge import load_config, allowed, split_reply
+from unittest.mock import Mock
+from integrations.discord_bridge import load_config, allowed, split_reply, handle_control_message
 
 
 class DiscordBridgeTests(unittest.TestCase):
@@ -33,6 +34,15 @@ class DiscordBridgeTests(unittest.TestCase):
         msg.guild = None
         msg.author.bot = True
         self.assertFalse(allowed(msg, 42))
+
+    def test_wake_command_is_exact_and_consumed(self):
+        life = Mock()
+        self.assertFalse(handle_control_message("please !wake", life))
+        self.assertFalse(handle_control_message("!wake now", life))
+        life.wake_now.assert_not_called()
+        self.assertTrue(handle_control_message(" !wake ", life))
+        life.wake_now.assert_called_once_with()
+        self.assertTrue(handle_control_message("!wake", None))
 
     def test_long_reply(self):
         body = "你好😀" * 1000

@@ -172,6 +172,13 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
             "You may greet the owner if you genuinely choose chat, or choose any other allowed "
             "activity, including rest. A greeting is optional. Do not claim activity while offline."
         )
+    elif phase == "manual_wake":
+        data["instruction"] = (
+            "The owner manually woke your life engine early. This is a control event, not a "
+            "conversation message or a request to greet. Reconsider the current situation now. "
+            "Choose one allowed activity and your next wake delay. Rest remains valid; "
+            "do not send an acknowledgement unless you independently choose a useful chat."
+        )
     elif phase == "plan":
         data["instruction"] = ("Plan a future wake-up, not an immediate action. The action is only "
                                "a possible intention; choose when to reconsider it.")
@@ -250,6 +257,7 @@ class LifeEngine:
         self.epoch = 0
         self.ready = False
         self.startup_pending = False
+        self.manual_wake_pending = False
         self.started = time.time()
         self.last_explore_attempt = eva.STATE.get("life_last_explore", 0)
 
@@ -260,8 +268,30 @@ class LifeEngine:
             self.ready = True
             self.changed.set()
 
+    def wake_now(self):
+        """Interrupt an autonomous wait/decision without creating a chat turn."""
+        if not self.eva.settings().get("life_engine", True):
+            log("WARNING", "Manual wake ignored: Life Engine disabled.")
+            return False
+        if self.inbox.pending:
+            log("LIFE", "Manual wake ignored: owner chat has priority.")
+            return False
+        if self.manual_wake_pending:
+            log("LIFE", "Manual wake already pending.")
+            return True
+        self.epoch += 1
+        self.startup_pending = False
+        self.manual_wake_pending = True
+        self.ready = True
+        self.eva.STATE["life_next_wake"] = 0
+        self.eva.STATE["life_intention"] = ""
+        self.changed.set()
+        log("LIFE", "Manual wake requested; reconsidering now.")
+        return True
+
     def on_input(self):
         self.startup_pending = False
+        self.manual_wake_pending = False
         self.epoch += 1
         self.ready = False
         self.changed.set()
@@ -477,13 +507,16 @@ class LifeEngine:
 
     async def session(self, epoch):
         eva = self.eva
-        startup = self.startup_pending
+        immediate_phase = ("manual_wake" if self.manual_wake_pending else
+                           "startup" if self.startup_pending else None)
         self.startup_pending = False
+        self.manual_wake_pending = False
         if not self.valid(epoch) or not eva.settings().get("life_engine", True):
             return
-        if startup:
+        if immediate_phase:
             delay, hint = 0, ""
-            log("LIFE", "Session just started; choosing first activity now.")
+            log("LIFE", "Session just started; choosing first activity now." if immediate_phase == "startup"
+                else "Manual wake; choosing an activity now.")
         else:
             raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, "plan", "")
             decision = parse_decision(raw) if raw else None
@@ -495,9 +528,9 @@ class LifeEngine:
                 log("WARNING", f"Life plan invalid; retry in {delay}s")
         while self.valid(epoch) and eva.settings().get("life_engine", True):
             eva.STATE["life_intention"] = hint
-            if startup:
-                phase = "startup"
-                startup = False
+            if immediate_phase:
+                phase = immediate_phase
+                immediate_phase = None
             else:
                 if not await self.wait_until(epoch, delay):
                     return
