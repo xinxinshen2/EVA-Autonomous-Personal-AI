@@ -208,6 +208,14 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('"max_turns"', prompt)
 
 
+    def test_gemini_followup_enables_supported_qwen_thinking(self):
+        transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"Electromagnetic radiation."}]
+        with patch.object(eva, "settings", return_value=eva.settings() | {"model":"qwen3.5:9b","thinking":False}):
+            request = prepare_gemini_followup(eva, transcript, {"sources":[]})
+        self.assertTrue(request["think"])
+        self.assertGreaterEqual(request["options"]["num_ctx"], 8192)
+        self.assertEqual(request["options"]["num_predict"], 2048)
+
     async def test_gemini_followup_missing_field_retries(self):
         transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"A form of electromagnetic radiation."}]
         result = {"sources":[]}
@@ -216,6 +224,7 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
             raw = await self.worker.infer(0, prepare_gemini_followup, transcript, result)
         self.assertEqual(generate.await_count, 2)
         self.assertEqual(json.loads(raw)["knowledge"], "Light is electromagnetic radiation.")
+        self.assertFalse(generate.await_args.args[1].get("think", False))
 
     async def test_invalid_thinking_json_retries_once(self):
         with patch("core.life_engine.generate", new_callable=AsyncMock,
