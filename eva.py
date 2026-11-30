@@ -54,12 +54,14 @@ DEFAULT = {
     "repo": OWNER_PUBLIC_REPO,
     "private_repo": OWNER_PRIVATE_REPO, "private_sync": False, "sync_interval": 15,
     "encryption_pem": "", "identity": "", "encrypt_cloud_memory": False, "autonomous_followup": True,
+    "life_engine": True, "life_exploration": True, "life_reflection": True,
 }
 LOCK = threading.Lock()
 STOP = threading.Event()
 STATE = {"activity": "idle", "last_error": "", "last_run": 0,
          "sync_status": "not synced", "sync_error": "", "last_sync": 0,
-         "sync_busy": False}
+         "sync_busy": False, "life_status": "idle", "life_next_wake": 0,
+         "life_intention": "", "life_last_action": "", "life_last_explore": 0}
 SYNC_LAST_ATTEMPT = 0
 REINDEX_LAST_ATTEMPT = 0
 SYNC_REQUESTED = threading.Event()
@@ -604,7 +606,7 @@ def reindex_one():
         LOCK.release()
 
 
-def scheduler():
+def scheduler(managed_life=False):
     while not STOP.is_set():
         try:
             s = settings()
@@ -613,7 +615,7 @@ def scheduler():
                     (SYNC_REQUESTED.is_set() and (STATE["sync_status"] != "failed" or elapsed >= SYNC_RETRY_SECONDS))):
                 private_sync_once()
                 s = settings()
-            if s["autonomous"] and time.time()-STATE["last_run"] >= s["interval"]*60:
+            if not managed_life and s["autonomous"] and time.time()-STATE["last_run"] >= s["interval"]*60:
                 start_explore()
             elif time.time()-REINDEX_LAST_ATTEMPT >= 30:
                 reindex_one()
@@ -623,7 +625,7 @@ def scheduler():
 
 
 @asynccontextmanager
-async def lifespan(app):
+async def lifespan(app, managed_life=False):
     db().close()
     STOP.clear()
     SYNC_REQUESTED.set()
@@ -642,7 +644,7 @@ async def lifespan(app):
         await asyncio.to_thread(recover_missing_character)
     print("EVA startup: character identity " +
           ("loaded" if str(settings().get("identity") or "").strip() else "missing") + ".", flush=True)
-    thread = threading.Thread(target=scheduler, daemon=True)
+    thread = threading.Thread(target=scheduler, args=(managed_life,), daemon=True)
     thread.start()
     yield
     STOP.set()
@@ -794,7 +796,7 @@ def configure(body: dict):
         for k, cap in {"model":120,"embedding":120,"profile":6000,"identity":6000,"app_id":40,"pem_path":1000,"repo":180,"private_repo":180,"encryption_pem":1000}.items():
             if k in body:
                 s[k] = bounded(body[k], cap)
-        for k in ("autonomous", "publish", "thinking", "private_sync", "encrypt_cloud_memory", "autonomous_followup"):
+        for k in ("autonomous", "publish", "thinking", "private_sync", "encrypt_cloud_memory", "autonomous_followup", "life_engine", "life_exploration", "life_reflection"):
             if k in body and isinstance(body[k], bool):
                 s[k] = body[k]
         for k, lo, hi in (("interval",15,1440),("curiosity",0,100),("threshold",0,100),("context",4096,8192),("sync_interval",5,1440)):
@@ -854,7 +856,7 @@ def conversation_clock(history=(), message_times=(), now=None):
         label = turn.get("kind", "message")
         if turn.get("topic") == "startup_greeting" or turn.get("source") == "discord:startup":
             label = "EVA's own proactive wake-up greeting"
-        elif turn.get("topic") == "autonomous_followup":
+        elif turn.get("topic") in ("autonomous_followup", "autonomous_discovery"):
             label = "EVA's own autonomous follow-up"
         recent.append(label + " at " + local_timestamp(turn["created"]))
     if recent:
