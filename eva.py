@@ -217,6 +217,8 @@ def retrieve(query, s, limit=5, exclude_ids=(), now=None):
     reserve = min(len(raw), min(limit, 2 if historical else 1))
     selected = cognitive[:max(0, limit-reserve)]
     selected += raw[:max(0, limit-len(selected))]
+    if historical:
+        selected.sort(key=lambda item: item[1] not in ("user", "assistant"))
     # Each excerpt retains its own timestamp, including restored archive records.
     # Never imply that a memory's recording time is the time of the described event.
     return "\n".join(
@@ -900,7 +902,7 @@ def conversation_clock(history=(), message_times=(), now=None):
     reference = now.timestamp()
     hour = now.hour
     period = ("late night / early morning" if hour < 5 else "morning" if hour < 12
-              else "afternoon" if hour < 18 else "evening" if hour < 22 else "late night")
+              else "afternoon" if hour < 18 else "evening" if hour < 23 else "late night")
     lines = ["Current local date and time: " + now.isoformat(timespec="seconds") +
              " (" + now.strftime("%A") + ", " + period + ")."]
     valid = [temporal_label(t, reference) for t in message_times if t is not None]
@@ -1000,9 +1002,9 @@ def run_chat(body, emit=None):
         received_at = time.time()
         history = list(reversed(rows("SELECT kind,body,created,topic,source FROM memories WHERE kind IN ('user','assistant') ORDER BY id DESC LIMIT 6")))
         from skills import router
-        memory = retrieve(msg, s)
-        system = conversation_system(s, memory, history, [received_at])
         now = time.time()
+        memory = retrieve(msg, s, now=now)
+        system = conversation_system(s, memory, history, [received_at], now=datetime.fromtimestamp(now).astimezone())
         dialogue = dialogue_messages(history, now=now)
         turn = router.Turn(model_request(s, system, timed_message(msg, received_at, now), stream=True, history=dialogue))
         # First classify intent using a constrained, hidden model response.
