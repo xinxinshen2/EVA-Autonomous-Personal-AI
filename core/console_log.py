@@ -6,7 +6,7 @@ import threading
 
 COLORS = {"THINKING": "38;2;240;210;255", "DECISION": "96", "SKILL": "93",
           "RESULT": "92", "WARNING": "38;2;255;181;85", "RETRY": "38;2;255;181;85",
-          "ERROR": "91", "LIFE": "94", "MODEL": "94", "GEMINI": "96", "MEMORY": "92"}
+          "ERROR": "91", "LIFE": "94", "MODEL": "94", "EVA": "38;2;240;210;255", "GEMINI": "96", "MEMORY": "92"}
 RESET = "\x1b[0m"
 _LOCK = threading.RLock()
 # Remove terminal control characters from untrusted model/provider text.
