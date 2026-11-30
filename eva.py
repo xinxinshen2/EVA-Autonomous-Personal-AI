@@ -950,17 +950,18 @@ def run_chat(body, emit=None):
         system = conversation_system(s, memory, history, [received_at])
         dialogue = dialogue_messages(history)
         turn = router.Turn(model_request(s, system, msg, stream=True, history=dialogue))
-        while True:
-            gate = router.StreamGate(emit or (lambda event: None))
-            draft = stream_request(turn.request, gate)
-            finished, value = turn.accept(draft)
-            if finished:
-                answer = value
-                gate.finish(answer)
-                break
-            if value is not None:
-                print("Skill call: " + value[0], flush=True)
-                turn.add(value, router.execute(value))
+        # First classify intent using a constrained, hidden model response.
+        while not turn.ready:
+            draft = stream_request(turn.request, lambda event: None)
+            turn.select(draft)
+        for call in turn.calls:
+            print("Skill call: " + call[0], flush=True)
+            turn.add(call, router.execute(call))
+        # Only the actual character reply is streamed to the user.
+        gate = router.StreamGate(emit or (lambda event: None))
+        draft = stream_request(turn.prepare_answer(), gate)
+        answer = turn.finish(draft)
+        gate.finish(answer)
         if emit is not None:
             emit({"type": "saving"})
         vectors = [embed(text, s) for text in (msg, answer)]
