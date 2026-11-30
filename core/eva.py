@@ -157,11 +157,13 @@ def remember(kind, body, s, topic="", source=""):
         return
     v = embed(body, s)
     with db() as c:
-        c.execute("""INSERT INTO memories(kind,body,topic,source,created,vector,embed_model)
+        cur = c.execute("""INSERT INTO memories(kind,body,topic,source,created,vector,embed_model)
                   VALUES(?,?,?,?,?,?,?)""",
                   (kind, body, topic, source, time.time(), json.dumps(v) if v else None,
                    s["embedding"] if v else None))
+        memory_id = cur.lastrowid
     request_sync()
+    return memory_id
 
 
 def cosine(a, b):
