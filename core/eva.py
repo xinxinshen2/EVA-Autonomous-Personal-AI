@@ -503,9 +503,10 @@ def explore():
                         "Return JSON with topic and question.", "What would you like to learn?", True)
             question, topic = first.get("question", ""), str(first.get("topic", "knowledge conversation"))[:80]
             transcript = []
-            for _ in range(gemini.MAX_TURNS):
+            for _ in gemini.turns(cfg["max_turns"]):
                 result = gemini.ask(cfg, DATA, question, transcript)
                 transcript.extend([{"role":"user","text":question},{"role":"model","text":result["text"]}])
+                del transcript[:-8]
                 obj = llm(s, "You are EVA. Continue or stop the public knowledge conversation. Return JSON.",
                           gemini.followup_prompt(transcript, result), True)
                 gemini.save_note(__import__(__name__, fromlist=["remember"]), topic, obj.get("knowledge", ""), result)
