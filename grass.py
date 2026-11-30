@@ -251,8 +251,8 @@ def bridge_check(key, wait=WAIT_SECONDS, port=PORT, wake=False):
                 return self.reply(404, {})
             if job["claimed"]:
                 return self.reply(200, {"id": None, "matched": matched})
-            # Briefly prefer the direct wake over the periodic alarm. If it
-            # does not arrive, the original alarm remains a fallback.
+            # Briefly prefer the direct wake over an explicit popup Check now.
+            # The popup remains a manual recovery option.
             if waking and not matched and time.monotonic() - started < 4:
                 return self.reply(200, {"id": None})
             job["claimed"] = True
@@ -320,7 +320,7 @@ def due():
     return type(stamp) in (int, float) and time.time() - stamp >= COOLDOWN
 
 
-def check_status(wake=False):
+def check_status(wake=True):
     if not available():
         return result("setup_required")
     key = pairing_key()
@@ -356,7 +356,7 @@ def setup():
     print("5. Make sure https://app.grass.io/dashboard is logged in normally.")
     input("Press Enter here when paired (keep Chrome running). ")
     print("Testing Chrome connection; use Check now in the extension to test immediately.")
-    obj = bridge_check(key)
+    obj = bridge_check(key, wake=True)
     if obj["status"] not in {"extension_unavailable", "browser_timeout", "bridge_error"}:
         READY.touch()
         save_local(obj)
@@ -445,8 +445,8 @@ def main():
             print("Grass setup failed. Check local extension pairing and connection.", file=sys.stderr)
             return 1
     obj = check_status(wake=True)
-    if obj.get("success") and obj.get("reader_version") in (None, "unknown", "1.0.0", "1.1.0"):
-        print("Reload EVA Grass Reader 1.2.0 in chrome://extensions to use the new parser.", file=sys.stderr)
+    if obj.get("success") and obj.get("reader_version") in (None, "unknown", "1.0.0", "1.1.0", "1.2.0"):
+        print("Reload EVA Grass Reader 1.2.1 in chrome://extensions to use the new parser.", file=sys.stderr)
     print(json.dumps(compact_result(obj), ensure_ascii=False))
     return 0 if obj["success"] else 1
 
