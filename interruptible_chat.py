@@ -86,14 +86,26 @@ def prepare(eva, batch, ids):
     # Raw inputs remain complete in SQLite. Bound only the inference context.
     merged = "\n".join(text for _, text in batch)
     prompt = merged[-6500:]
-    memory = eva.retrieve(prompt, s)
-    system = eva.conversation_system(s, memory, history,
-                                     [discord_message_timestamp(ident) for ident, _ in batch])
+    now = eva.time.time()
+    stamps = [discord_message_timestamp(ident) for ident, _ in batch]
+    memory = eva.retrieve(prompt, s, exclude_ids=ids, now=now)
+    system = eva.conversation_system(s, memory, history, stamps)
+    # Keep each merged input paired with its own trusted timestamp. Bound text
+    # before adding metadata so truncation never detaches a timestamp.
+    remaining = 5500
+    timed = []
+    for (ident, text), stamp in reversed(list(zip(batch, stamps))):
+        if remaining <= 0:
+            break
+        body = text[-remaining:]
+        timed.append(eva.timed_message(body, stamp, now))
+        remaining -= len(body) + 130
+    timed_prompt = "\n\n".join(reversed(timed))
     identity = str(s.get("identity") or "").strip()
     print("Chat character: " + (str(len(identity)) + " characters loaded" if identity else "MISSING")
           + "; local time " + eva.local_timestamp(eva.time.time()) + ".", flush=True)
     return s, history, prompt, eva.model_request(
-        s, system, prompt, stream=True, history=eva.dialogue_messages(history))
+        s, system, timed_prompt, stream=True, history=eva.dialogue_messages(history, now=now))
 
 
 async def generate(eva, request):
@@ -160,8 +172,13 @@ def save_delivered(eva, s, ids, delivered):
 
 def extract(eva, s, ids, reply_id, prompt, answer, history):
     try:
-        eva.extract_cognitive_memory(s, prompt, answer, recent=history,
-                                     source="chat:" + ":".join(map(str, [*ids, reply_id])))
+        marks = ",".join("?" for _ in ids)
+        originals = eva.rows("SELECT body,created FROM memories WHERE id IN (" + marks +
+                             ") ORDER BY id", tuple(ids)) if ids else []
+        timed = "\n".join(eva.timed_message(r["body"], r["created"]) for r in originals)
+        eva.extract_cognitive_memory(s, timed or prompt, answer, recent=history,
+                                     source="chat:" + ":".join(map(str, [*ids, reply_id])),
+                                     message_times=[r["created"] for r in originals])
     except Exception:
         # Already-delivered raw dialogue is committed.
         pass
