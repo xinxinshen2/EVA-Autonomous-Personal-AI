@@ -504,19 +504,19 @@ def explore():
         cfg = gemini.config()
         if cfg is not None:
             STATE["activity"] = "conversing with Gemini"
-            first = llm(s, "Choose a useful public knowledge question. No owner personal details or secrets. "
-                        "Return JSON with topic and question.", "What would you like to learn?", True)
+            first = llm(s, gemini.EXTERNAL_ROLE + " Choose a useful public topic and question. "
+                        "Return JSON with topic and question.", "What would you like to learn from Gemini?", True)
             question, topic = first.get("question", ""), str(first.get("topic", "knowledge conversation"))[:80]
             transcript = []
             for turn in gemini.turns(cfg["max_turns"]):
-                log("GEMINI", f"Turn {turn + 1}")
+                log("EVA", f"Gemini conversation — turn {turn + 1}")
                 result = gemini.ask(cfg, DATA, question, transcript)
                 transcript.extend([{"role":"user","text":question},{"role":"model","text":result["text"]}])
                 del transcript[:-8]
                 obj = None
                 for attempt in range(2):
                     try:
-                        obj = gemini.parse_followup(llm(s, "You are EVA. Continue or stop the public knowledge conversation. Return JSON.",
+                        obj = gemini.parse_followup(llm(s, gemini.EXTERNAL_ROLE + " Continue or stop the public knowledge conversation. Return JSON.",
                             gemini.followup_prompt(transcript, result), True, schema=gemini.followup_schema()))
                     except (ValueError, TypeError):
                         obj = None
@@ -529,12 +529,12 @@ def explore():
                 gemini.save_note(__import__(__name__, fromlist=["remember"]), topic, obj["knowledge"], result)
                 question = obj["next_question"]
                 if not question:
-                    log("GEMINI", "EVA decides: stop.")
+                    log("EVA", "Decision: stop.")
                     break
                 if cfg["max_turns"] and turn + 1 >= cfg["max_turns"]:
                     log("GEMINI", "Conversation stopped at configured turn limit.")
                 else:
-                    log("GEMINI", "EVA decides: continue.")
+                    log("EVA", "Decision: continue.")
             return
         if s["publish"]:
             pending = rows("SELECT id FROM discoveries WHERE published=0 ORDER BY created LIMIT 1")
