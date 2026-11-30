@@ -23,7 +23,6 @@ DATA = Path(os.environ.get("EVA_DATA_DIR", ROOT / "data")) / "grass"
 READY = ROOT / "secrets" / "grass_extension_enabled"
 CACHE = DATA / "last_status.json"
 NOTICE = DATA / "login_notice"
-OFFLINE_NOTICE = DATA / "offline_notice"
 HOST_NAME = "com.eva.grass_reader"
 EXTENSION_ORIGIN = "chrome-extension://ghoojldgmffikmckceipmhjcdfmnakco"
 WAIT_SECONDS = 35
@@ -320,9 +319,6 @@ def save_local(obj):
     tmp.replace(CACHE)
     if obj["success"]:
         NOTICE.unlink(missing_ok=True)
-        connected = compact_result(obj).get("connected")
-        if type(connected) is int and connected > 0:
-            OFFLINE_NOTICE.unlink(missing_ok=True)
 
 
 def last_status():
@@ -457,17 +453,6 @@ def needs_login_notice(obj):
 def mark_login_notified():
     DATA.mkdir(parents=True, exist_ok=True)
     NOTICE.touch()
-
-
-def needs_offline_notice(obj):
-    # Unknown/failed reads are not evidence that networks are offline.
-    connected = compact_result(obj).get("connected")
-    return type(connected) is int and connected == 0 and not OFFLINE_NOTICE.exists()
-
-
-def mark_offline_notified():
-    DATA.mkdir(parents=True, exist_ok=True)
-    OFFLINE_NOTICE.touch()
 
 
 def main():
