@@ -108,23 +108,45 @@ function readGrass() {
 }
 
 async function readTab() {
-  let tab;
+  let tab, previous, originalWindow, created=false;
   try {
-    // Keep the user's existing tabs untouched. This uses their normal Chrome session.
-    tab=await chrome.tabs.create({url:DASH,active:false});
+    // The dashboard has been observed to defer data loading in inactive tabs.
+    // Reuse a dashboard in the current Chrome window when possible; otherwise
+    // open a fresh active tab. Never close an existing user tab.
+    originalWindow=await chrome.windows.getLastFocused();
+    [previous]=await chrome.tabs.query({active:true,windowId:originalWindow.id});
+    const candidates=await chrome.tabs.query({windowId:originalWindow.id,
+      url:["https://app.grass.io/dashboard*","https://app.getgrass.io/dashboard*"]});
+    tab=candidates.find(t=>t.active)||candidates[0];
+    if(tab){
+      tab=await chrome.tabs.update(tab.id,{active:true});
+      // Refresh a reused dashboard to avoid reporting stale account values.
+      await chrome.tabs.reload(tab.id);
+    }else{
+      tab=await chrome.tabs.create({windowId:originalWindow.id,url:DASH,active:true});
+      created=true;
+    }
+    // An active tab in a minimized or unfocused Chrome window may still be
+    // treated as hidden. Bring the same Chrome window forward if necessary.
+    if(originalWindow.state==="minimized"){
+      await chrome.windows.update(originalWindow.id,{state:"normal",focused:true});
+    }else if(!originalWindow.focused){
+      await chrome.windows.update(originalWindow.id,{focused:true});
+    }
     const deadline=Date.now()+22000;
     let last={status:"dashboard_unrecognized"};
     while(Date.now()<deadline){
       const current=await chrome.tabs.get(tab.id);
-      // Without host permission, non-Grass redirects have no readable URL.
       if(current.status==="complete"){
         if(current.url && !/^https:\/\/app\.(?:grass|getgrass)\.io(?:\/|$)/i.test(current.url))
           return {status:"unexpected_page"};
         if(current.url){
           try{
             const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:readGrass});
-            last=r?.result||last;
-            if(["login_required","access_blocked"].includes(last.status))return last;
+            const value=r?.result;
+            if(value && ["login_required","access_blocked"].includes(value.status))return value;
+            // Retain the last meaningful result if a subsequent render is empty.
+            if(value?.status==="partial"||last.status!=="partial")last=value||last;
             if(last.status==="partial"&&last.networks?.every(n=>n.status!=="unknown")&&last.points?.epoch_network_points!=null&&last.points?.epoch_uptime_points!=null)return last;
           }catch(_){/* loading or inaccessible tab; never inject outside the granted sites */}
         }
@@ -133,7 +155,18 @@ async function readTab() {
     }
     return last;
   }catch(_){return {status:"browser_error"};}
-  finally{if(tab?.id!==undefined){try{await chrome.tabs.remove(tab.id);}catch(_){}}}
+  finally{
+    if(tab?.id!==undefined){
+      try{
+        const current=await chrome.tabs.get(tab.id);
+        // Do not override the user's own tab switch while a check is running.
+        if(current.active&&previous?.id!==undefined&&previous.id!==tab.id){
+          try{await chrome.tabs.update(previous.id,{active:true});}catch(_){}
+        }
+      }catch(_){}
+      if(created){try{await chrome.tabs.remove(tab.id);}catch(_){}}
+    }
+  }
 }
 
 async function connect(){
