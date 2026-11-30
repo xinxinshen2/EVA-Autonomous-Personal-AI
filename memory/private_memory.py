@@ -12,6 +12,7 @@ import os
 import re
 import time
 import zlib
+from core import task_memory
 from contextlib import closing
 from pathlib import Path
 
@@ -109,6 +110,9 @@ def snapshot(c):
     for table, cols in TABLES.items():
         value[table] = [dict(r) for r in c.execute(
             "SELECT " + ",".join(cols) + " FROM " + table + " ORDER BY " + cols[0])]
+    tasks = task_memory.read_db(c)
+    if tasks != task_memory.empty():
+        value["task_memory"] = tasks
     avatar = c.execute("SELECT image FROM character WHERE id=1").fetchone()
     if avatar:
         value["version"] = 2
@@ -147,12 +151,14 @@ def validate(raw):
             if r[cols[0]] in seen:
                 raise ValueError("Duplicate memory key.")
             seen.add(r[cols[0]])
+    if "task_memory" in obj:
+        task_memory.validate(obj["task_memory"])
     return obj
 
 
 def empty(raw):
     v = validate(raw)
-    return not v.get("avatar") and not any(v[k] for k in ("profile", "identity", *TABLES))
+    return not v.get("avatar") and not v.get("task_memory", {}).get("tasks") and not any(v[k] for k in ("profile", "identity", *TABLES))
 
 
 def apply(c, raw, expected, directory):
@@ -169,6 +175,7 @@ def apply(c, raw, expected, directory):
             c.execute("DELETE FROM " + table)
             c.executemany("INSERT INTO " + table + "(" + ",".join(cols) + ") VALUES (" +
                           ",".join("?" for _ in cols) + ")", [[r[k] for k in cols] for r in obj[table]])
+        task_memory.write_db(c, obj.get("task_memory", task_memory.empty()))
         row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
         s = json.loads(row[0]) if row else {}
         c.execute("DELETE FROM character")
