@@ -10,19 +10,16 @@ if errorlevel 1 (
 )
 if not exist .venv\Scripts\python.exe py -3 -m venv .venv
 if errorlevel 1 goto fail
-rem Check for pip updates at most once a week; a failed update must not block EVA.
+rem Repair a missing pip before installing dependencies. Do not self-upgrade on every startup.
 set "PIP_DISABLE_PIP_VERSION_CHECK=1"
-if not exist "data" mkdir "data"
-.venv\Scripts\python.exe -c "import os,time,sys; p='data/pip-update.stamp'; sys.exit(1 if os.path.isfile(p) and 0 <= time.time()-os.path.getmtime(p) < 604800 else 0)"
-if not errorlevel 1 (
-  echo Checking for pip updates...
-  .venv\Scripts\python.exe -m pip install --upgrade pip --retries 1 --timeout 10
-  if not errorlevel 1 (
-    type nul > "data\pip-update.stamp"
-  ) else (
-    echo Pip update unavailable; continuing with the installed version.
-  )
+.venv\Scripts\python.exe -m pip --version >nul 2>&1
+if errorlevel 1 (
+  echo Repairing missing pip in EVA's virtual environment...
+  .venv\Scripts\python.exe -m ensurepip --upgrade
+  if errorlevel 1 goto pipfail
 )
+.venv\Scripts\python.exe -m pip --version >nul 2>&1
+if errorlevel 1 goto pipfail
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 if errorlevel 1 goto fail
 echo Checking local AI runtime and models...
@@ -41,6 +38,9 @@ if errorlevel 1 goto fail
 .venv\Scripts\python.exe discord_bridge.py
 if errorlevel 1 goto fail
 goto end
+:pipfail
+echo Pip recovery failed. Close EVA, rename .venv to an unused backup name, then start EVA again.
+goto fail
 :fail
 echo EVA startup failed.
 pause
