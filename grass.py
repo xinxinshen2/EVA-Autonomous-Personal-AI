@@ -1,27 +1,27 @@
-"""Read-only Grass dashboard check. Run python grass.py --login once.
-
-The browser profile and last result are local only. No private API, token
-extraction, CAPTCHA bypass, account changes or arbitrary model-supplied URLs.
+"""Read-only Grass dashboard tool using the owner's normal Chrome session.
+Run python grass.py --setup once to pair the local extension.
+No cookie/token extraction, account changes, or arbitrary browser commands.
 """
 import argparse
 import json
 import os
 import re
-import subprocess
+import secrets
+from http.server import HTTPServer, BaseHTTPRequestHandler
 import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
-PROFILE = ROOT / "secrets" / "grass_browser"
+PAIR_FILE = ROOT / "secrets" / "grass_pairing.key"
 DATA = Path(os.environ.get("EVA_DATA_DIR", ROOT / "data")) / "grass"
-READY = PROFILE / ".eva-enabled"
+READY = ROOT / "secrets" / "grass_extension_enabled"
 CACHE = DATA / "last_status.json"
 NOTICE = DATA / "login_notice"
-URL = "https://app.grass.io/dashboard"
-HOSTS = {"app.grass.io", "app.getgrass.io"}
+PORT = 8766
+EXTENSION_ORIGIN = "chrome-extension://ghoojldgmffikmckceipmhjcdfmnakco"
+WAIT_SECONDS = 80
 COOLDOWN = 1800
 LOCK = threading.Lock()
 NUMBER = re.compile(r"^\s*(\d[\d,]*(?:\.\d+)?)\s*(?:points?|pts|%)?\s*$", re.I)
@@ -107,62 +107,141 @@ def parse_table(headers, rows):
     return networks
 
 
-def allowed_page(page):
-    u = urlsplit(page.url)
-    return u.scheme == "https" and u.hostname in HOSTS and u.port in (None, 443)
+POINT_KEYS = {"epoch_points", "today_points", "epoch_network_points",
+              "epoch_uptime_points", "today_network_points", "today_uptime_points"}
+FAILURES = {"login_required", "access_blocked", "dashboard_unrecognized",
+            "unexpected_page", "browser_error"}
 
 
-def login_screen(page):
-    if not allowed_page(page):
-        return False
-    path = urlsplit(page.url).path.lower()
-    return bool(re.search(r"/(?:login|sign-in|signin)(?:/|$)", path)
-                or page.locator('input[type="password"]:visible').count())
+def valid_number(value, cap=1e15):
+    return type(value) in (int, float) and 0 <= value <= cap
 
 
-def read_dashboard(page):
-    if not allowed_page(page):
-        return result("unexpected_page")
-    if login_screen(page):
-        return result("login_required")
-    text = page.locator("body").inner_text(timeout=5000)
-    if re.search(r"verify you are human|captcha|checking your browser|access denied|too many requests", text, re.I):
-        return result("access_blocked")
-    if not re.search(r"\byour networks\b", text, re.I):
-        return result("dashboard_unrecognized")
-    points = points_from_text(text)
-    networks = None
-    for table in page.locator('table,[role="table"],[role="grid"]').all()[:20]:
-        if not table.is_visible():
-            continue
-        headers = table.locator('thead th,[role="columnheader"]').all_inner_texts()
-        rows = []
-        for row in table.locator('tbody tr,[role="row"]').all()[:500]:
-            if not row.is_visible():
-                continue
-            cells = row.locator('td,[role="cell"],[role="gridcell"]').all_inner_texts()
-            if not cells:
-                continue
-            # Extract only explicit status attributes, not colors or CSS class guesses.
-            labels = row.locator('[aria-label],[title],[data-state]').evaluate_all(
-                "(nodes) => nodes.flatMap(n => ['aria-label','title','data-state'].map(a => n.getAttribute(a)).filter(Boolean))")
-            rows.append({"cells": cells, "status_labels": labels})
-        parsed = parse_table(headers, rows)
-        if parsed is not None:
-            if networks is not None:
-                return result("dashboard_unrecognized")
-            networks = parsed
-    if networks is None and not points:
-        return result("dashboard_unrecognized")
-    if networks is None:
+def validate_extension_result(obj):
+    """Reconstruct only the numeric/status schema; never save arbitrary text."""
+    if not isinstance(obj, dict):
+        raise ValueError("Invalid result")
+    status = obj.get("status")
+    if status in FAILURES:
+        return result(status)
+    if status != "partial":
+        raise ValueError("Invalid status")
+    points = obj.get("points")
+    if not isinstance(points, dict) or any(k not in POINT_KEYS or not valid_number(v)
+                                           for k, v in points.items()):
+        raise ValueError("Invalid points")
+    rows = obj.get("networks")
+    if rows is None:
+        if not points:
+            raise ValueError("Empty result")
         return result("partial", visible_networks=None, connected=None, disconnected=None,
                       unknown=None, network_counts_complete=False, points=points)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+        raise ValueError("Invalid networks")
+    networks = []
+    for r in rows:
+        if not isinstance(r, dict) or r.get("status") not in {"connected", "disconnected", "unknown"}:
+            raise ValueError("Invalid network status")
+        score, uptime = r.get("network_score"), r.get("uptime_points")
+        if ((score is not None and not valid_number(score, 100)) or
+                (uptime is not None and not valid_number(uptime))):
+            raise ValueError("Invalid network points")
+        networks.append({"status": r["status"], "network_score": score, "uptime_points": uptime})
     counts = {k: sum(n["status"] == k for n in networks)
               for k in ("connected", "disconnected", "unknown")}
-    # The authenticated DOM has not been verified; visible rows are not an account-wide count.
-    # Do not promise pagination completeness or physical device counts.
     return result("partial", visible_networks=len(networks), network_counts_complete=False,
                   networks=networks, points=points, **counts)
+
+
+def pairing_key():
+    try:
+        key = PAIR_FILE.read_text(encoding="ascii").strip()
+        return key if re.fullmatch(r"[a-f0-9]{64}", key) else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def bridge_check(key, wait=WAIT_SECONDS, port=PORT):
+    """One authenticated job over loopback, with bounded lifetime and no CORS wildcard."""
+    ident = secrets.token_hex(16)
+    job = {"claimed": False, "result": None}
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(3)
+
+        def log_message(self, *args):
+            pass
+
+        def reply(self, code, value):
+            raw = json.dumps(value, allow_nan=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            if self.headers.get("Origin") == EXTENSION_ORIGIN:
+                self.send_header("Access-Control-Allow-Origin", EXTENSION_ORIGIN)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Headers", "X-EVA-Grass-Key, Content-Type")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                if self.headers.get("Access-Control-Request-Private-Network") == "true":
+                    self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def valid_origin(self):
+            return (self.headers.get("Host") == "127.0.0.1:" + str(self.server.server_port)
+                    and self.headers.get("Origin") in (None, EXTENSION_ORIGIN))
+
+        def authorized(self):
+            supplied = self.headers.get("X-EVA-Grass-Key", "")
+            return (self.valid_origin() and bool(re.fullmatch(r"[a-f0-9]{64}", supplied))
+                    and secrets.compare_digest(supplied, key))
+
+        def do_OPTIONS(self):
+            if not self.valid_origin() or self.headers.get("Origin") != EXTENSION_ORIGIN:
+                return self.reply(403, {})
+            self.reply(200, {})
+
+        def do_GET(self):
+            if not self.authorized():
+                return self.reply(403, {})
+            if self.path != "/job":
+                return self.reply(404, {})
+            if job["claimed"]:
+                return self.reply(200, {"id": None})
+            job["claimed"] = True
+            self.reply(200, {"id": ident})
+
+        def do_POST(self):
+            if not self.authorized():
+                return self.reply(403, {})
+            if self.path != "/result":
+                return self.reply(404, {})
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= size <= 128000 or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    raise ValueError
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict) or data.get("id") != ident or not job["claimed"] or job["result"] is not None:
+                    raise ValueError
+                job["result"] = validate_extension_result(data.get("result"))
+            except (ValueError, TypeError, OverflowError, OSError):
+                return self.reply(400, {})
+            self.reply(200, {"ok": True})
+
+    try:
+        with HTTPServer(("127.0.0.1", port), Handler) as server:
+            server.timeout = .25
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline and job["result"] is None:
+                server.handle_request()
+    except OSError:
+        return result("bridge_error")
+    if job["result"] is not None:
+        return job["result"]
+    return result("browser_timeout" if job["claimed"] else "extension_unavailable")
 
 
 def save_local(obj):
@@ -196,69 +275,46 @@ def due():
 def check_status():
     if not available():
         return result("setup_required")
+    key = pairing_key()
+    if not key:
+        return result("setup_required")
     if not LOCK.acquire(blocking=False):
         return result("busy")
     try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=True,
-                                                       timeout=15000)
-            try:
-                page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                response = page.goto(URL, wait_until="domcontentloaded", timeout=25000)
-                if response and response.status in (403, 429):
-                    obj = result("access_blocked")
-                elif response and response.status == 401:
-                    obj = result("login_required")
-                else:
-                    # Poll only the already-rendered page, never repeatedly reload it.
-                    obj = result("dashboard_unrecognized")
-                    for _ in range(8):
-                        obj = read_dashboard(page)
-                        if obj["status"] not in {"dashboard_unrecognized", "unexpected_page"}:
-                            break
-                        page.wait_for_timeout(1000)
-            finally:
-                ctx.close()
-    except ImportError:
-        obj = result("dependency_missing")
-    except Exception:
-        obj = result("browser_error")
-    finally:
+        obj = bridge_check(key)
         try:
-            if "obj" in locals():
-                save_local(obj)
+            save_local(obj)
         except OSError:
             pass
+        return obj
+    finally:
         LOCK.release()
-    return obj
 
 
-def login():
-    print("Use this read-only tool only if permitted by Grass. "
-          "Complete login yourself; do not paste passwords into EVA.")
-    if input("Continue with local browser setup? [y/N] ").strip().lower() != "y":
-        return 1
-    PROFILE.mkdir(parents=True, exist_ok=True)
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright>=1.48,<2"])
-    subprocess.check_call([sys.executable, "-m", "playwright", "install", "chromium"])
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=False, timeout=30000)
-        try:
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(URL, wait_until="domcontentloaded", timeout=30000)
-            input("Log in manually, open Dashboard, then press Enter here (leave browser open). ")
-            obj = read_dashboard(page)
-            if not obj["success"]:
-                print(json.dumps(obj, ensure_ascii=False))
-                return 1
-            READY.touch()
-            save_local(obj)
-            print(json.dumps(obj, ensure_ascii=False))
-            return 0
-        finally:
-            ctx.close()
+def setup():
+    print("Use only if permitted by Grass. No Google password or token is needed.")
+    PAIR_FILE.parent.mkdir(parents=True, exist_ok=True)
+    key = pairing_key()
+    if not key:
+        key = secrets.token_hex(32)
+        PAIR_FILE.write_text(key, encoding="ascii")
+    print("\n1. Open chrome://extensions in your normal Chrome profile.")
+    print("2. Enable Developer mode, click Load unpacked, and select:")
+    print(str(ROOT / "grass_extension"))
+    print("3. Open the EVA Grass Reader extension from the Extensions menu.")
+    print("4. Paste this LOCAL pairing code into the extension popup and click Save pairing:")
+    print(key)
+    print("   Do not share this code or paste it into chat.")
+    print("5. Make sure https://app.grass.io/dashboard is logged in normally.")
+    input("Press Enter here when paired (keep Chrome running). ")
+    print("Testing Chrome connection; use Check now in the extension to test immediately.")
+    obj = bridge_check(key)
+    if obj["status"] not in {"extension_unavailable", "browser_timeout", "bridge_error"}:
+        READY.touch()
+        save_local(obj)
+        print("Chrome extension connected. EVA Grass checks enabled.")
+    print(json.dumps(obj, ensure_ascii=False))
+    return 0 if obj["success"] else 1
 
 
 def wants_check(message):
@@ -289,12 +345,15 @@ def format_result(obj):
         if not obj.get("points"):
             lines.append("积分暂时无法识别。")
         return "\n".join(lines)
-    errors = {"setup_required":"Grass 还没有配置，请先运行 python grass.py --login。",
-              "login_required":"Grass 登录已失效或需要重新登录，请运行 python grass.py --login。",
+    errors = {"setup_required":"Grass 还没有配置，请运行 SETUP_GRASS.bat 安装并配对 Chrome 扩展。",
+              "login_required":"Grass 登录已失效或需要重新登录，请在你平时使用的 Chrome 打开 Grass 官方网页重新登录。",
               "access_blocked":"Grass 网站要求验证或限制访问，请手动检查，我不会绕过。",
               "dashboard_unrecognized":"Grass 网页结构暂时无法识别，不能确定网络状态。",
               "unexpected_page":"Grass 页面跳转异常，无法确认账户状态。",
-              "browser_error":"Grass 浏览器检查失败，请确认网络和浏览器没有被占用。",
+              "browser_error":"Grass 网页检查失败，请确认 Chrome 和网络正常。",
+              "extension_unavailable":"没有收到 Chrome 扩展回应，请确认 Chrome 已开启、扩展已启用且配对正确。",
+              "browser_timeout":"Chrome 扩展已接收请求，但读取网页超时，请稍后再试。",
+              "bridge_error":"Grass 本地连接无法启动，请确认端口 8766 未被其他程序占用。",
               "dependency_missing":"Grass 工具依赖缺失，请重新运行登录配置。",
               "busy":"Grass 检查正在运行，请稍后再试。"}
     return "主人，" + errors.get(status, "Grass 检查失败，目前无法确定状态。")
@@ -311,17 +370,17 @@ def mark_login_notified():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--login", action="store_true", help="Set up or renew the local session")
-    parser.add_argument("--disable", action="store_true", help="Disable EVA access without deleting the profile")
+    parser.add_argument("--setup", "--login", dest="setup", action="store_true", help="Pair the Chrome extension (old --login command is an alias)")
+    parser.add_argument("--disable", action="store_true", help="Disable EVA checks without deleting the Chrome session")
     args = parser.parse_args()
     if args.disable:
         READY.unlink(missing_ok=True)
         return 0
-    if args.login or (not available() and sys.stdin.isatty()):
+    if args.setup or (not available() and sys.stdin.isatty()):
         try:
-            return login()
+            return setup()
         except Exception:
-            print("Grass setup failed. Check browser installation and connection.", file=sys.stderr)
+            print("Grass setup failed. Check local extension pairing and connection.", file=sys.stderr)
             return 1
     obj = check_status()
     print(json.dumps(obj, ensure_ascii=False))
