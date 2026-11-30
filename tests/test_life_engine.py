@@ -219,9 +219,12 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["format"]["properties"]["action"]["enum"], ["rest"])
         data = json.loads(request["messages"][-1]["content"])
         self.assertEqual(data["owner_selected_action"], "rest")
-        self.assertIsNone(prepare_decision(eva, self.worker.started, time.time(), "manual_action", "", "explore"))
+        with patch("core.life_engine.gemini.status", return_value={"mode":"gemini","remaining_calls_today":None}):
+            forced = prepare_decision(eva, self.worker.started, time.time(), "manual_action", "", "explore")
+        self.assertEqual(forced["format"]["properties"]["action"]["enum"], ["explore"])
 
-    async def test_manual_explore_bypasses_action_selection_not_cooldown(self):
+    async def test_manual_explore_bypasses_action_selection_and_cooldown(self):
+        self.worker.last_explore_attempt = time.time()
         self.assertTrue(self.worker.wake_now("explore"))
         with patch("core.life_engine.gemini.status", return_value={
             "mode":"gemini","remaining_calls_today":None,"max_turns":0
@@ -231,11 +234,12 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
             await self.worker.session(self.worker.epoch)
         infer.assert_not_awaited()
         self.assertEqual(execute.await_args.args[1]["action"], "explore")
+        self.assertEqual(execute.await_args.args[2], "explore")
         wait.assert_awaited_once_with(self.worker.epoch, 60)
         self.assertIsNone(self.worker.manual_action)
 
     async def test_manual_explore_unavailable_never_substitutes_action(self):
-        self.worker.last_explore_attempt = time.time()
+        eva.save_settings(eva.settings() | {"life_exploration": False})
         self.assertTrue(self.worker.wake_now("explore"))
         with patch.object(self.worker, "infer", new_callable=AsyncMock) as infer, \
                 patch.object(self.worker, "execute", new_callable=AsyncMock) as execute, \
@@ -243,6 +247,43 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
             await self.worker.session(self.worker.epoch)
         infer.assert_not_awaited()
         execute.assert_not_awaited()
+
+    async def test_explicit_explore_bypass_reaches_execution_and_preserves_quota(self):
+        self.worker.last_explore_attempt = time.time()
+        decision = parse_decision('{"action":"explore","delay_seconds":60}')
+        with patch("core.life_engine.gemini.status", return_value={"mode":"gemini","remaining_calls_today":None}), \
+                patch.object(self.worker, "explore", new_callable=AsyncMock, return_value=True) as explore:
+            self.assertFalse(await self.worker.execute(0, decision))
+            explore.assert_not_awaited()
+            self.assertTrue(await self.worker.execute(0, decision, "explore"))
+            explore.assert_awaited_once()
+        with patch("core.life_engine.gemini.status", return_value={"mode":"gemini","remaining_calls_today":0}):
+            self.assertFalse(await self.worker.execute(0, decision, "explore"))
+
+    async def test_manual_weather_checks_configured_tool_even_during_cooldown(self):
+        decision = parse_decision('{"action":"weather_check","delay_seconds":60}')
+        with patch("core.life_engine.weather.available", return_value=True), \
+                patch("core.life_engine.weather.due", return_value=False), \
+                patch("core.life_engine.weather.check_default", return_value={"status":"ok"}) as check, \
+                patch("core.life_engine.router.log_result"):
+            self.assertFalse(await self.worker.execute(0, decision))
+            self.assertTrue(await self.worker.execute(0, decision, "weather_check"))
+            check.assert_called_once()
+        with patch("core.life_engine.weather.available", return_value=False), \
+                patch("core.life_engine.weather.due", return_value=False):
+            self.assertFalse(await self.worker.execute(0, decision, "weather_check"))
+
+    def test_manual_reflect_bypasses_time_only_with_new_evidence(self):
+        stamp = time.time()
+        with eva.db() as c:
+            c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                      ("reflection", "old reflection", "", "", stamp-10))
+            c.execute("INSERT INTO memories(kind,body,topic,source,created) VALUES(?,?,?,?,?)",
+                      ("knowledge", "new evidence", "", "", stamp-5))
+        _, _, data, _ = context(eva, self.worker.started)
+        self.assertNotIn("reflect", data["allowed_actions"])
+        _, _, data, _ = context(eva, self.worker.started, 0, "reflect")
+        self.assertIn("reflect", data["allowed_actions"])
 
     def test_manual_wake_context(self):
         request = prepare_decision(eva, self.worker.started, 0, "manual_wake", "")
