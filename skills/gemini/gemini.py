@@ -31,8 +31,6 @@ def config():
             raise ValueError
         if not key.strip():
             return None
-        if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", key.strip()):
-            raise ValueError
         model = obj.get("model", DEFAULT_MODEL)
         project = obj.get("project_id", "")
         backend = obj.get("backend", "cloud")
@@ -163,8 +161,8 @@ def main():
     try:
         if args.setup:
             key=getpass.getpass("Gemini API key (hidden): ").strip()
-            if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}",key):
-                raise GeminiError("Invalid API key format.")
+            if not key:
+                raise GeminiError("API key is required.")
             project=input("Google Cloud project ID (blank for express mode): ").strip()
             if project and not re.fullmatch(r"[a-z0-9-]{4,63}",project):
                 raise GeminiError("Invalid project ID.")
