@@ -51,13 +51,20 @@ class InterruptibleTests(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         def fake_prepare(eva, batch, ids):
-            return {}, [], " ".join(t for _, t in batch), {"batch": batch}
+            return {}, [], " ".join(t for _, t in batch), {
+                "batch": batch,
+                "messages": [{"role": "system", "content": "EVA"},
+                             {"role": "user", "content": " ".join(t for _, t in batch)}],
+                "think": False
+            }
 
         async def fake_generate(eva, request):
             calls.append(request["batch"])
             if len(calls) == 1:
                 entered.set()
                 await asyncio.Event().wait()
+            if request.get("format"):
+                return '{"action":"reply","city":"","days":3}'
             return "combined response"
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(eva, "DATA", Path(tmp)), \
@@ -77,7 +84,8 @@ class InterruptibleTests(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(.01)
                 self.assertEqual(channel.sent, ["combined response"])
-                self.assertEqual(calls, [[(100, "first")], [(100, "first"), (101, "second")]])
+                self.assertEqual(calls, [[(100, "first")], [(100, "first"), (101, "second")],
+                                         [(100, "first"), (101, "second")]])
                 self.assertEqual(eva.rows("SELECT kind,body FROM memories ORDER BY id"), [
                     {"kind": "user", "body": "first"},
                     {"kind": "user", "body": "second"},
