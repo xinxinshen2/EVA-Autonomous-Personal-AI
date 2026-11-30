@@ -8,6 +8,7 @@ import json
 import math
 import time
 import grass
+from skills import router
 from skills.weather import weather
 
 from interruptible_chat import finish_thread, generate
@@ -389,8 +390,10 @@ class LifeEngine:
         if not grass.due() or not self.valid(epoch):
             return False
         self.eva.STATE["life_status"] = "checking Grass"
+        started = time.monotonic()
+        print("Skill call: grass [autonomous]", flush=True)
         obj = await asyncio.to_thread(grass.check_status)
-        print("Grass check: " + obj.get("status", "unknown"), flush=True)
+        router.log_result("grass", grass.compact_result(obj), started, source="autonomous")
         if self.valid(epoch) and grass.needs_login_notice(obj):
             await self.locked(epoch, self.notify_grass_login, obj)
         return obj.get("status") not in {"busy", "setup_required"}
@@ -422,8 +425,10 @@ class LifeEngine:
             if not self.valid(epoch) or not weather.due():
                 return False
             self.eva.STATE["life_status"] = "checking weather"
+            started = time.monotonic()
+            print("Skill call: weather [autonomous]", flush=True)
             obj = await asyncio.to_thread(weather.check_default)
-            print("Weather check: " + obj.get("status", "unknown"), flush=True)
+            router.log_result("weather", obj, started, source="autonomous")
             return obj.get("status") in ("ok", "partial")
         return False
 
