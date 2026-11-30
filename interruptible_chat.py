@@ -6,6 +6,7 @@ from collections import OrderedDict
 
 import httpx
 import grass
+from skills.weather import weather
 
 
 class Inbox:
@@ -190,7 +191,13 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                         break
                     async with channel.typing():
                         merged = "\n".join(text for _, text in batch)[-6500:]
-                        if grass.wants_check(merged):
+                        weather_query = weather.wants_check(merged)
+                        grass_query = grass.wants_check(merged) and not weather_query
+                        if weather_query:
+                            s, history, prompt = eva.settings(), [], merged
+                            weather_obj = await finish_thread(weather.query, merged)
+                            answer = weather.format_result(weather_obj, merged)
+                        elif grass_query:
                             # The exact read-only tool is selected for an explicit Grass status request.
                             s, history, prompt = eva.settings(), [], merged
                             obj = await finish_thread(grass.check_status)
@@ -218,11 +225,11 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                         reply_id = await finish_thread(save_delivered, eva, s, ids, delivered)
                     print("Owner DM reply sent.", flush=True)
                     if reply_id is not None:
-                        if grass.wants_check(prompt):
+                        if grass_query:
                             # Do not extract account status into cognitive memory.
                             if grass.needs_login_notice(obj):
                                 await finish_thread(grass.mark_login_notified)
-                        else:
+                        elif not weather_query:
                             await finish_thread(extract, eva, s, ids, reply_id,
                                             prompt, "".join(delivered), history)
                         if after_reply is not None and not inbox.pending:
