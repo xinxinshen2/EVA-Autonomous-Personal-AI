@@ -102,7 +102,7 @@ def context(eva, started, last_explore_attempt=0):
         if unshared:
             allowed.append("share")
     knowledge_channel = gemini.status(eva.DATA)
-    can_explore = knowledge_channel["mode"] == "legacy" or (knowledge_channel["mode"] == "gemini" and knowledge_channel["remaining_calls_today"] > 0)
+    can_explore = knowledge_channel["mode"] == "legacy" or (knowledge_channel["mode"] == "gemini" and (knowledge_channel["remaining_calls_today"] is None or knowledge_channel["remaining_calls_today"] > 0))
     if s.get("life_exploration", True) and can_explore and now - max(last_explore_attempt, last_discovery or 0) >= EXPLORE_COOLDOWN:
         allowed.append("explore")
     last_note = eva.rows("SELECT MAX(created) AS t FROM memories WHERE kind IN ('profile_note','knowledge')")[0]["t"]
@@ -494,7 +494,7 @@ class LifeEngine:
         topic = decision["topic"] or "knowledge conversation"
         question = decision["message"] or decision["topic"]
         transcript = []
-        for _ in range(gemini.MAX_TURNS):
+        for _ in gemini.turns(cfg["max_turns"]):
             if not self.valid(epoch) or not eva.settings().get("life_exploration", True):
                 return False
             try:
@@ -505,6 +505,7 @@ class LifeEngine:
             if not self.valid(epoch):
                 return False
             transcript.extend([{"role":"user", "text":question}, {"role":"model", "text":result["text"]}])
+            del transcript[:-8]
             raw = await self.infer(epoch, prepare_gemini_followup, transcript, result)
             if not raw or not self.valid(epoch):
                 return False
