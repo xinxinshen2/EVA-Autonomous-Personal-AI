@@ -1,15 +1,11 @@
 // No cookies, token extraction, account actions or arbitrary URL commands.
 const BASE = "http://127.0.0.1:8766";
 const DASH = "https://app.grass.io/dashboard";
-const ALARM = "eva-grass-poll";
 let busy = false;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function arm() {
   await chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
-  if (!(await chrome.alarms.get(ALARM))) {
-    await chrome.alarms.create(ALARM, {periodInMinutes:0.5});
-  }
 }
 
 async function request(path, token, payload) {
@@ -173,7 +169,6 @@ async function poll(wake){
 }
 chrome.runtime.onInstalled.addListener(()=>{arm().catch(()=>{});});
 chrome.runtime.onStartup.addListener(()=>{arm().catch(()=>{});});
-chrome.alarms.onAlarm.addListener(a=>{if(a.name===ALARM)poll().catch(()=>{});});
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(sender.id!==chrome.runtime.id)return;
   if(msg?.type==="wake"){
