@@ -1,5 +1,10 @@
 import json
 import tempfile
+import threading
+import time
+import socket
+import urllib.request
+import urllib.error
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -55,6 +60,64 @@ class GrassTests(unittest.TestCase):
         self.assertIn("重新登录", grass.format_result(grass.result("login_required")))
         self.assertTrue(grass.wants_check("EVA 帮我看看 Grass 设备"))
         self.assertFalse(grass.wants_check("hello"))
+
+    def test_extension_result_rebuilt_without_private_fields(self):
+        obj = grass.validate_extension_result({"status":"partial", "points":{"today_points":25},
+            "networks":[{"status":"connected","network_score":95,"uptime_points":30,
+                         "ip":"192.0.2.1","name":"private device"}]})
+        self.assertEqual(obj["connected"],1)
+        self.assertEqual(obj["points"]["today_points"],25)
+        self.assertNotIn("192.0.2", json.dumps(obj))
+        self.assertNotIn("private device", json.dumps(obj))
+        for payload in (
+            {"status":"partial","points":{"today_points":float("nan")},"networks":None},
+            {"status":"partial","points":{"token":1},"networks":None},
+            {"status":"partial","points":{},"networks":[]},
+            {"status":"partial","points":{},"networks":[{"status":"connected","network_score":101}]},
+        ):
+            with self.assertRaises(ValueError):
+                grass.validate_extension_result(payload)
+
+    def test_loopback_job_authentication_and_result(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            port=sock.getsockname()[1]
+        key="a"*64
+        received=[]
+        worker=threading.Thread(target=lambda:received.append(grass.bridge_check(key,wait=5,port=port)))
+        worker.start()
+        base=f"http://127.0.0.1:{port}"
+        def request(path, secret=key, origin=grass.EXTENSION_ORIGIN, data=None):
+            headers={"X-EVA-Grass-Key":secret,"Origin":origin}
+            raw=None
+            if data is not None:
+                headers["Content-Type"]="application/json"
+                raw=json.dumps(data).encode()
+            with urllib.request.urlopen(urllib.request.Request(base+path,data=raw,headers=headers),timeout=2) as r:
+                return json.load(r)
+        try:
+            for i in range(30):
+                try:
+                    request("/job",secret="b"*64)
+                except urllib.error.HTTPError as exc:
+                    self.assertEqual(exc.code,403)
+                    break
+                except urllib.error.URLError:
+                    time.sleep(.05)
+            else:
+                self.fail("Bridge did not start")
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                request("/job",origin="https://example.com")
+            self.assertEqual(cm.exception.code,403)
+            ident=request("/job")["id"]
+            self.assertIsNone(request("/job")["id"])
+            with self.assertRaises(urllib.error.HTTPError):
+                request("/result",data={"id":"wrong","result":{"status":"login_required"}})
+            self.assertTrue(request("/result",data={"id":ident,"result":{"status":"login_required"}})["ok"])
+        finally:
+            worker.join(6)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(received[0]["status"],"login_required")
 
 if __name__ == "__main__":
     unittest.main()
