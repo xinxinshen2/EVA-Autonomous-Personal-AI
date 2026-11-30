@@ -10,6 +10,7 @@ import zlib
 from contextlib import closing
 
 from memory import private_memory as pm
+from core import task_memory
 
 INDEX = "memory/v3/index.json"
 OBJECTS = "memory/v3/objects/"
@@ -60,6 +61,9 @@ def metadata(c):
         cols = pm.TABLES[table]
         obj[table] = [dict(r) for r in c.execute("SELECT " + ",".join(cols) +
                                                " FROM " + table + " ORDER BY " + cols[0])]
+    tasks = task_memory.read_db(c)
+    if tasks != task_memory.empty():
+        obj["task_memory"] = tasks
     avatar = c.execute("SELECT image FROM character WHERE id=1").fetchone()
     if avatar:
         import base64
@@ -200,6 +204,7 @@ def install_index(c, remote, key, idx, head):
             c.execute("DELETE FROM " + table)
             c.executemany("INSERT INTO " + table + "(" + ",".join(cols) + ") VALUES (" +
                           ",".join("?" for _ in cols) + ")", ([r[k] for k in cols] for r in meta[table]))
+        task_memory.write_db(c, meta.get("task_memory", task_memory.empty()))
         row = c.execute("SELECT value FROM settings WHERE id=1").fetchone()
         s = json.loads(row[0]) if row else {}
         s.update(profile=meta["profile"], identity=meta["identity"])
