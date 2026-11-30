@@ -150,7 +150,7 @@ def validate_extension_result(obj):
     counts = {k: sum(n["status"] == k for n in networks)
               for k in ("connected", "disconnected", "unknown")}
     return result("partial", visible_networks=len(networks), network_counts_complete=False,
-                  networks=networks, points=points, **counts)
+                  points=points, **counts)
 
 
 def pairing_key():
@@ -313,13 +313,26 @@ def setup():
         READY.touch()
         save_local(obj)
         print("Chrome extension connected. EVA Grass checks enabled.")
-    print(json.dumps(obj, ensure_ascii=False))
+    print(json.dumps(compact_result(obj), ensure_ascii=False))
     return 0 if obj["success"] else 1
 
 
 def wants_check(message):
     return bool(re.search(r"\bgrass\b", message, re.I) and
                 re.search(r"检查|查看|看看|看下|多少|在线|离线|积分|分数|设备|状态|运行|check|status|points|score|online|offline|devices|how many", message, re.I))
+
+
+def compact_result(obj):
+    """Minimal standalone skill output; internal timestamps remain in local cache."""
+    if not obj.get("success"):
+        return {"status": obj.get("status")}
+    points = obj.get("points", {})
+    known = obj.get("unknown") == 0 and obj.get("visible_networks") is not None
+    return {"status": obj.get("status"),
+            "connected": obj.get("connected") if known else None,
+            "visible_networks": obj.get("visible_networks"),
+            "epoch_network_points": points.get("epoch_network_points"),
+            "epoch_uptime_points": points.get("epoch_uptime_points")}
 
 
 def format_result(obj):
@@ -385,7 +398,7 @@ def main():
             print("Grass setup failed. Check local extension pairing and connection.", file=sys.stderr)
             return 1
     obj = check_status()
-    print(json.dumps(obj, ensure_ascii=False))
+    print(json.dumps(compact_result(obj), ensure_ascii=False))
     return 0 if obj["success"] else 1
 
 
