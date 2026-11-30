@@ -20,7 +20,7 @@ MIN_DELAY = 5
 MAX_DELAY = 86400
 RETRY_DELAY = 300
 MAX_UNANSWERED = 2
-EXPLORE_COOLDOWN = 300
+EXPLORE_COOLDOWN = 60
 REFLECT_COOLDOWN = 3600
 ACTIONS = {"rest", "chat", "explore", "reflect", "share", "grass_check", "weather_check"}
 
@@ -180,10 +180,16 @@ def context(eva, started, last_explore_attempt=0, *, recall_archive=False):
     return s, history, data, unshared
 
 
-def prepare_decision(eva, started, last_explore_attempt, phase, hint):
+def prepare_decision(eva, started, last_explore_attempt, phase, hint, forced_action=None):
     s, history, data, _ = context(eva, started, last_explore_attempt, recall_archive=(phase != "plan"))
     if not s.get("life_engine", True):
         return None
+    if forced_action is not None:
+        if forced_action not in data["allowed_actions"]:
+            log("WARNING", f"Manual wake action {forced_action} is unavailable; skipped.")
+            return None
+        data["allowed_actions"] = [forced_action]
+        data["owner_selected_action"] = forced_action
     system = (
         "You are EVA, the configured local virtual companion. Choose an autonomous activity. "
         "The only eligible actions RIGHT NOW are: " + ", ".join(data["allowed_actions"]) + ". "
@@ -234,6 +240,13 @@ def prepare_decision(eva, started, last_explore_attempt, phase, hint):
             "conversation message or a request to greet. Reconsider the current situation now. "
             "Choose one allowed activity and your next wake delay. Rest remains valid; "
             "do not send an acknowledgement unless you independently choose a useful chat."
+        )
+    elif phase == "manual_action":
+        data["instruction"] = (
+            "The owner explicitly selected the single eligible action for this wake. "
+            "Perform that action only, generate any required message or reflection naturally, "
+            "and choose the next wake delay. This is a one-time control event, not a dialogue message. "
+            "Do not substitute another action."
         )
     elif phase == "plan":
         data["instruction"] = ("Plan a future wake-up, not an immediate action. The action is only "
@@ -441,6 +454,7 @@ class LifeEngine:
         self.ready = False
         self.startup_pending = False
         self.manual_wake_pending = False
+        self.manual_action = None
         self.started = time.time()
         self.last_explore_attempt = eva.STATE.get("life_last_explore", 0)
 
@@ -451,30 +465,38 @@ class LifeEngine:
             self.ready = True
             self.changed.set()
 
-    def wake_now(self):
-        """Interrupt an autonomous wait/decision without creating a chat turn."""
+    def wake_now(self, action=None):
+        """Request one immediate decision or a single owner-selected action."""
+        if action is not None and action not in ACTIONS:
+            log("WARNING", "Manual wake ignored: unknown action.")
+            return False
         if not self.eva.settings().get("life_engine", True):
             log("WARNING", "Manual wake ignored: Life Engine disabled.")
             return False
         if self.inbox.pending:
             log("LIFE", "Manual wake ignored: owner chat has priority.")
             return False
-        if self.manual_wake_pending:
+        if self.manual_wake_pending and self.manual_action == action:
             log("LIFE", "Manual wake already pending.")
             return True
+        # A different explicit command replaces the pending wake, rather than
+        # silently ignoring the owner's newest selection.
         self.epoch += 1
         self.startup_pending = False
         self.manual_wake_pending = True
+        self.manual_action = action
         self.ready = True
         self.eva.STATE["life_next_wake"] = 0
         self.eva.STATE["life_intention"] = ""
         self.changed.set()
-        log("LIFE", "Manual wake requested; reconsidering now.")
+        log("LIFE", "Manual wake requested; reconsidering now." if action is None
+            else "Manual wake requested; owner selected " + action + ".")
         return True
 
     def on_input(self):
         self.startup_pending = False
         self.manual_wake_pending = False
+        self.manual_action = None
         self.epoch += 1
         self.ready = False
         self.changed.set()
@@ -807,10 +829,14 @@ class LifeEngine:
 
     async def session(self, epoch):
         eva = self.eva
-        immediate_phase = ("manual_wake" if self.manual_wake_pending else
-                           "startup" if self.startup_pending else None)
+        if not self.valid(epoch):
+            return
+        forced_action = self.manual_action if self.manual_wake_pending else None
+        immediate_phase = (("manual_action" if forced_action is not None else "manual_wake")
+                           if self.manual_wake_pending else "startup" if self.startup_pending else None)
         self.startup_pending = False
         self.manual_wake_pending = False
+        self.manual_action = None
         if not self.valid(epoch) or not eva.settings().get("life_engine", True):
             return
         if immediate_phase:
@@ -835,10 +861,32 @@ class LifeEngine:
                 if not await self.wait_until(epoch, delay):
                     return
                 phase = "wake"
-            raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, phase, hint)
+            selected = forced_action if phase == "manual_action" else None
+            forced_action = None  # Never persist the selection into later wakes.
+            if selected in ("explore", "rest", "grass_check", "weather_check"):
+                # These need no model-generated action arguments. In Gemini
+                # mode, exploration chooses its topic in its own next stage.
+                _, _, data, _ = await finish_thread(context, eva, self.started, self.last_explore_attempt)
+                if not self.valid(epoch):
+                    return
+                if selected not in data["allowed_actions"]:
+                    log("WARNING", f"Manual wake action {selected} is unavailable; skipped.")
+                    delay, hint = RETRY_DELAY, ""
+                    continue
+                if selected != "explore" or data["knowledge_channel"]["mode"] == "gemini":
+                    raw = json.dumps({"action": selected, "delay_seconds": 60,
+                                      "hint": "owner-selected one-time action"})
+                else:
+                    raw = await self.infer(epoch, prepare_decision, self.started,
+                                           self.last_explore_attempt, phase, hint, selected)
+            elif selected is not None:
+                raw = await self.infer(epoch, prepare_decision, self.started,
+                                       self.last_explore_attempt, phase, hint, selected)
+            else:
+                raw = await self.infer(epoch, prepare_decision, self.started, self.last_explore_attempt, phase, hint)
             if not self.valid(epoch):
                 return
-            decision = parse_decision(raw) if raw else None
+            decision = parse_decision(raw, [selected] if selected is not None else None) if raw else None
             if decision is None:
                 delay, hint = RETRY_DELAY, ""
                 continue
