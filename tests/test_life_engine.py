@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from core import eva
 from core.interruptible_chat import Inbox
-from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation
+from core.life_engine import LifeEngine, context, parse_decision, save_discovery, record_message, prepare_decision, prepare_evaluation, prepare_gemini_followup
 
 
 class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -185,6 +185,21 @@ class LifeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Current calendar year:", system)
         self.assertIn("Evaluate this public source metadata", system)
         self.assertTrue(request["think"])
+
+    def test_decision_thinking_has_context_and_output_room(self):
+        request = prepare_decision(eva, self.worker.started, 0, "startup", "")
+        if request.get("think") is True:
+            self.assertGreaterEqual(request["options"]["num_ctx"], 8192)
+            self.assertEqual(request["options"]["num_predict"], 4096)
+
+    async def test_gemini_followup_missing_field_retries(self):
+        transcript = [{"role":"user","text":"What is light?"},{"role":"model","text":"A form of electromagnetic radiation."}]
+        result = {"sources":[]}
+        with patch("core.life_engine.generate", new_callable=AsyncMock,
+                   side_effect=['{"next_question":""}', '{"next_question":"","knowledge":"Light is electromagnetic radiation."}']) as generate:
+            raw = await self.worker.infer(0, prepare_gemini_followup, transcript, result)
+        self.assertEqual(generate.await_count, 2)
+        self.assertEqual(json.loads(raw)["knowledge"], "Light is electromagnetic radiation.")
 
     async def test_invalid_thinking_json_retries_once(self):
         with patch("core.life_engine.generate", new_callable=AsyncMock,
