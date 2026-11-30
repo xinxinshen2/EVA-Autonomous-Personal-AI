@@ -263,9 +263,14 @@ def prepare_gemini_followup(eva, transcript, result):
     if not s.get("life_engine", True) or not s.get("life_exploration", True):
         return None
     request = eva.model_request(s, gemini.EXTERNAL_ROLE + " Decide if further public knowledge conversation is useful. Return only JSON.",
-                                gemini.followup_prompt(transcript, result), structured=True, stream=True)
+                                gemini.followup_prompt(transcript, result), structured=True, stream=True, reasoning=True)
     request["format"] = gemini.followup_schema()
-    request["options"]["num_predict"] = 1024
+    if request.get("think") is True:
+        request["options"]["num_ctx"] = max(8192, request["options"].get("num_ctx", 4096))
+        request["options"]["num_predict"] = 2048
+        request["options"]["temperature"] = .2
+    else:
+        request["options"]["num_predict"] = 1024
     return request
 
 
