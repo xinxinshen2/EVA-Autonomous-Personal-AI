@@ -198,7 +198,7 @@ def answer_request(base, records):
     out=copy.deepcopy(base)
     out.pop("format",None)
     rule=(
-        "Skill execution phase is over. You are now answering the user naturally as EVA. "
+        "Skill execution phase is over. You are now answering the user naturally as EVA. " +
         ("Available capabilities: Grass reads connection counts and epoch reward points; Weather fetches actual forecasts. "
          if GRASS_INSTALLED else "Available capability: Weather fetches actual forecasts. Personal status tools are not installed. ") +
         ("Grass is not a hardware diagnostic tool: no temperature, device names, models or runtime. "
