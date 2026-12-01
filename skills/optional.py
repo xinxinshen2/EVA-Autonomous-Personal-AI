@@ -1,6 +1,8 @@
 """Optional, locally installed personal integrations. Never download or import arbitrary names."""
+from importlib import import_module
+
 try:
-    from skills.grass import grass
+    grass = import_module('skills.grass.grass')
 except ModuleNotFoundError as exc:
     if exc.name not in {"skills.grass", "skills.grass.grass"}:
         raise

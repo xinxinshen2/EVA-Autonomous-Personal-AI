@@ -4,7 +4,7 @@ Local-first autonomous personal AI companion. **V0.3 prototype** combines Qwen, 
 
 ## Windows quick start
 
-1. Install Python 3.11/3.12 and Git. Clone this repository. The runnable owner edition requires access to the separate private skill package; run `SYNC_PRIVATE_SKILLS.bat` and sign in through Git if prompted.
+1. Install Python 3.11/3.12 and Git. Clone this repository. The public edition runs without private repository access. The owner can enable personal skills once with `SYNC_PRIVATE_SKILLS.bat` and authorize Git when prompted. Existing private installs or Grass setup are detected automatically.
 2. Double-click `START_EVA.bat`. It creates the Python environment, detects Ollama, installs the official Ollama package through Windows Package Manager (winget) if missing, starts its local inference service, and downloads only missing configured models.
 3. The defaults are `qwen3.5:9b-q4_K_M` and `qwen3-embedding:0.6b`. The first run needs internet access and several GB of free disk space. Existing models and saved model settings are preserved. If winget is unavailable, install Ollama from https://ollama.com/download/windows and retry.
 4. Once setup is ready, EVA opens http://127.0.0.1:8765. On 8 GB VRAM, try 4096 context and conversational thinking off first; switch to a smaller installed model if needed.
@@ -26,7 +26,7 @@ Keep the initial character pack privately or delete the downloaded copy after ve
 
 ## Updating on Windows
 
-For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. The updater also installs the private skill package with your authorized Git client. If access fails, run `SYNC_PRIVATE_SKILLS.bat` after authenticating. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
+For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. For opted-in owner installations, the updater also installs the private skill package with your authorized Git client. Public installations never need private access. If access fails, run `SYNC_PRIVATE_SKILLS.bat` after authenticating. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
 
 ## GitHub setup (optional)
 
@@ -79,7 +79,7 @@ The private repository visibility and identity are checked before writes. Legacy
 
 `python -m unittest discover -s tests -v`
 
-Offline test cases cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, incremental uploads, lazy archive retrieval, failed-upload retention, conflict handling, visibility guards and public/private separation. Public GitHub Actions runs compile checks and the independent console, Gemini and Weather tests; full integration and skill tests run in the private skill repository. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
+Offline test cases cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, incremental uploads, lazy archive retrieval, failed-upload retention, conflict handling, visibility guards and public/private separation. Public GitHub Actions runs compile checks and the public test suite; private integration and personal skill tests run in the private skill repository. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
 
 ## Roadmap
 
@@ -87,7 +87,7 @@ Sharded cloud indexes and metadata, disk-byte quota and explicit memory deletion
 
 ### Skills
 
-Gemini and Weather implementations are public. Personal integrations and their router remain in the private package. See [skills/README.md](skills/README.md).
+Gemini, Weather and the router are public. Personal integrations are optional and loaded only if installed. See [skills/README.md](skills/README.md).
 
 ### Task-specific thinking
 

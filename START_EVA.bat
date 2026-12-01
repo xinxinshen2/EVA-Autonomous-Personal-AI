@@ -8,16 +8,17 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist "skills\router.py" goto skills
-if not exist "skills\gemini\gemini.py" goto skills
-if not exist "skills\grass\grass.py" goto skills
-if not exist "skills\weather\weather.py" goto skills
-goto environment
-:skills
-echo Private skills are required. Installing using your GitHub account...
-py -3 -m setup.sync_private_skills
-if errorlevel 1 goto fail
-:environment
+rem Public edition needs no private GitHub access.
+set "EVA_PRIVATE="
+if exist "secrets\private_skills_enabled" set "EVA_PRIVATE=1"
+if exist "secrets\grass_extension_enabled" set "EVA_PRIVATE=1"
+if exist ".eva-private-skills\.git" set "EVA_PRIVATE=1"
+if exist ".eva-private-skills-manifest.json" set "EVA_PRIVATE=1"
+if defined EVA_PRIVATE if not exist "skills\grass\grass.py" (
+  echo Installing enabled private skills...
+  py -3 -m setup.sync_private_skills
+  if errorlevel 1 echo Private skill installation unavailable. Starting public capabilities only.
+)
 if not exist .venv\Scripts\python.exe py -3 -m venv .venv
 if errorlevel 1 goto fail
 rem Repair a missing pip before installing dependencies. Do not self-upgrade on every startup.

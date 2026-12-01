@@ -44,20 +44,27 @@ if not errorlevel 1 (
   echo Update blocked: incoming source contains a protected local path.
   goto fail
 )
-rem Preserve compatible old overlay files before restoring public skills.
-if exist "setup\migrate_skill_layout.py" (
-  py -3 -m setup.migrate_skill_layout
+rem Use the incoming migration script, including newly public paths.
+git cat-file -e FETCH_HEAD:setup/migrate_skill_layout.py >nul 2>&1
+if not errorlevel 1 (
+  py -3 -c "import subprocess; exec(compile(subprocess.check_output(['git','show','FETCH_HEAD:setup/migrate_skill_layout.py']),'incoming migration','exec'))"
   if errorlevel 1 goto fail
 )
 git merge --ff-only --no-overwrite-ignore FETCH_HEAD
 if errorlevel 1 goto fail
 if not exist "secrets" mkdir "secrets"
-echo Updating private skills...
-py -3 -m setup.sync_private_skills
-if errorlevel 1 (
-  echo Public source updated, but private skill installation failed.
-  echo Run SYNC_PRIVATE_SKILLS.bat after signing in to GitHub.
-  goto fail
+set "EVA_PRIVATE="
+if exist "secrets\private_skills_enabled" set "EVA_PRIVATE=1"
+if exist "secrets\grass_extension_enabled" set "EVA_PRIVATE=1"
+if exist ".eva-private-skills\.git" set "EVA_PRIVATE=1"
+if exist ".eva-private-skills-manifest.json" set "EVA_PRIVATE=1"
+if defined EVA_PRIVATE (
+  echo Updating enabled private skills...
+  py -3 -m setup.sync_private_skills
+  if errorlevel 1 (
+    echo Public source updated; private skill update failed. Run SYNC_PRIVATE_SKILLS.bat to retry.
+    goto fail
+  )
 )
 echo.
 echo Update complete. Local memories and keys were not intentionally modified.

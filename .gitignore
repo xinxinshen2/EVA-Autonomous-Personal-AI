@@ -19,7 +19,6 @@ data/
 /.eva-private-skills-manifest.json
 /skills/grass/
 /skills/alas/
-/skills/router.py
 /tests/test_grass.py
 /tests/test_skill_router.py
 /tests/test_alas.py
