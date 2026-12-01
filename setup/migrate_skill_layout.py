@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 ROOT = Path.cwd()
-PATHS = ["skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
+PATHS = ["skills/router.py","skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
 

@@ -5,7 +5,7 @@ import re
 from collections import OrderedDict
 
 import httpx
-from skills.grass import grass
+from skills.optional import grass
 from skills import router
 from core.console_log import ThinkingLog, log, log_generation_end
 from core.model_context import refresh_request_clock

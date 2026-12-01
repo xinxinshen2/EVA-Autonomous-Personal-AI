@@ -12,8 +12,8 @@ CHECKOUT = ROOT / ".eva-private-skills"
 MANIFEST = ROOT / ".eva-private-skills-manifest.json"
 REMOTE = "https://github.com/xinxinshen2/EVA-Private-Skills.git"
 TESTS = {"tests/test_grass.py", "tests/test_skill_router.py", "tests/test_alas.py"}
-REQUIRED = {"skills/router.py", "skills/grass/grass.py"}
-PUBLIC_PATHS = ["skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
+REQUIRED = {"skills/grass/grass.py"}
+PUBLIC_PATHS = ["skills/router.py","skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
 
 def git(*args, cwd=ROOT):
     return subprocess.check_output(["git", *args], cwd=cwd)
@@ -25,7 +25,7 @@ def allowed(name):
     p = PurePosixPath(name)
     return (not p.is_absolute() and all(re.fullmatch(r"[A-Za-z0-9_.-]+", v)
             and v not in (".", "..") and not v.startswith(".") for v in p.parts)
-            and (((name.startswith(("skills/grass/", "skills/alas/")) or name == "skills/router.py")
+            and (((name.startswith(("skills/grass/", "skills/alas/")) )
                   and p.suffix.lower() in {".py", ".bat", ".json", ".js", ".html", ".md", ".css"})
                  or name in TESTS))
 
@@ -91,6 +91,8 @@ def sync():
     for name in old.keys() - incoming.keys():
         target(name).unlink(missing_ok=True)
     MANIFEST.write_text(json.dumps({n:digest(v) for n,v in incoming.items()}, indent=2), encoding="utf-8")
+    (ROOT / "secrets").mkdir(exist_ok=True)
+    (ROOT / "secrets" / "private_skills_enabled").touch()
     print("Private skills installed at " + revision[:12] + ".")
     print("Local secrets and memories were not changed.")
 
