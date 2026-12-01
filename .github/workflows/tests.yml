@@ -1,4 +1,4 @@
-name: EVA tests
+name: EVA public core checks
 on:
   push:
   pull_request:
@@ -12,6 +12,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -r setup/requirements.txt
-      - run: python -m compileall -q core memory integrations setup skills tests
-      - run: python -m unittest discover -s tests -v
+      - run: python -m compileall -q core memory integrations setup tests
+      - run: python -m unittest discover -s tests -p test_console_log.py -v

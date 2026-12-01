@@ -47,6 +47,13 @@ if not errorlevel 1 (
 git merge --ff-only --no-overwrite-ignore FETCH_HEAD
 if errorlevel 1 goto fail
 if not exist "secrets" mkdir "secrets"
+echo Updating private skills...
+py -3 -m setup.sync_private_skills
+if errorlevel 1 (
+  echo Public source updated, but private skill installation failed.
+  echo Run SYNC_PRIVATE_SKILLS.bat after signing in to GitHub.
+  goto fail
+)
 echo.
 echo Update complete. Local memories and keys were not intentionally modified.
 echo Installed source commit:

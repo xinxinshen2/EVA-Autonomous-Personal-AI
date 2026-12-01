@@ -4,7 +4,7 @@ Local-first autonomous personal AI companion. **V0.3 prototype** combines Qwen, 
 
 ## Windows quick start
 
-1. Install Python 3.11/3.12 and Git. Clone this repository.
+1. Install Python 3.11/3.12 and Git. Clone this repository. The runnable owner edition requires access to the separate private skill package; run `SYNC_PRIVATE_SKILLS.bat` and sign in through Git if prompted.
 2. Double-click `START_EVA.bat`. It creates the Python environment, detects Ollama, installs the official Ollama package through Windows Package Manager (winget) if missing, starts its local inference service, and downloads only missing configured models.
 3. The defaults are `qwen3.5:9b-q4_K_M` and `qwen3-embedding:0.6b`. The first run needs internet access and several GB of free disk space. Existing models and saved model settings are preserved. If winget is unavailable, install Ollama from https://ollama.com/download/windows and retry.
 4. Once setup is ready, EVA opens http://127.0.0.1:8765. On 8 GB VRAM, try 4096 context and conversational thinking off first; switch to a smaller installed model if needed.
@@ -26,7 +26,7 @@ Keep the initial character pack privately or delete the downloaded copy after ve
 
 ## Updating on Windows
 
-For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
+For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. The updater also installs the private skill package with your authorized Git client. If access fails, run `SYNC_PRIVATE_SKILLS.bat` after authenticating. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
 
 ## GitHub setup (optional)
 
@@ -79,41 +79,15 @@ The private repository visibility and identity are checked before writes. Legacy
 
 `python -m unittest discover -s tests -v`
 
-Offline test cases cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, incremental uploads, lazy archive retrieval, failed-upload retention, conflict handling, visibility guards and public/private separation. GitHub Actions runs Python compile checks and unit tests on pushes. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
+Offline test cases cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, incremental uploads, lazy archive retrieval, failed-upload retention, conflict handling, visibility guards and public/private separation. Public GitHub Actions runs compile checks and the independent console tests; full integration and skill tests run in the private skill repository. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
 
 ## Roadmap
 
 Sharded cloud indexes and metadata, disk-byte quota and explicit memory deletion/export controls, broader safe search sources, deduplication and provenance, notification delivery, stronger local resource management, and evaluation of preference learning. Optional parameter training is a separate future experiment.
 
-### Optional Grass status tool
+### Skills
 
-The standalone tool, setup script and Chrome extension are grouped under `skills/grass/`. It reuses the owner's regular Chrome profile already signed in to Grass, with no automated Google sign-in or separate browser.
-
-On Windows, if permitted by the service, stop EVA and run `skills/grass/SETUP_GRASS.bat`. This registers a local Chrome Native Messaging host for the current Windows user. Remove the old EVA Grass Reader extension, enable Developer mode on `chrome://extensions`, then Load unpacked from `skills/grass/extension`. Paste the local pairing code into the extension popup and select Save & connect. Once connected, finish setup in the terminal. Keep this Chrome profile running. After updates, reload the extension; if disconnected, click Connect. No new Grass or Google sign-in is necessary if the existing session is valid.
-
-The native host waits for authenticated requests over a local Windows named pipe. No TCP listener, HTTP wake page, periodic polling, or arbitrary browser commands are used. A small native process and extension connection remain open while Chrome is running, but only an actual check opens an inactive Grass dashboard tab, reads visible values, and closes its own tab. The pairing secret and host registration manifest are generated locally under ignored `secrets/`. Do not share the pairing code. No cookies, credentials, raw page text, IP addresses or device names are returned.
-
-Run `.venv\Scripts\python.exe skills\grass\grass.py` for compact JSON containing the connection count and epoch earnings. EVA can call the same function from conversation or its autonomous activity cycle. Unknown values remain null; the tool does not infer online counts from the number of rows. Login-required notifications are deduplicated. Run `.venv\Scripts\python.exe skills\grass\grass.py --disable` to disable EVA checks, or remove the extension to close the native connection. Automatic results are cached locally under ignored data/grass; ordinary explicit chat replies may sync to private memory. The live authenticated page layout and Windows native connection require verification on the owner's machine.
-
-### Optional weather skill
-
-`skills/weather/weather.py` is a standalone, read-only [Open-Meteo](https://open-meteo.com/) weather tool for personal non-commercial use. No API key, browser, local listening port or extra package is required. It returns current model-based weather, daily forecasts and upcoming hourly precipitation probabilities in JSON. Queries are sent only to the provider's geocoding and forecast APIs, using a city name or its coordinates. Location search uses the provider's top-ranked match and reports the resolved location; use a country qualifier when needed.
-
-From the project directory, run:
-
-```bat
-.venv\Scripts\python.exe skills\weather\weather.py "Klang, MY"
-.venv\Scripts\python.exe skills\weather\weather.py --set-default "Klang, MY"
-.venv\Scripts\python.exe skills\weather\weather.py --days 7
-```
-
-The city shown above is an example. Default location is opt-in and saved under ignored `data/weather/`; it is not inferred from GPS or uploaded by the skill. Once configured, ask EVA about today's or tomorrow's weather, or give an explicit city. The autonomous life engine may choose a weather check after a 30-minute cooldown, not on a fixed timer. Forecasts are time-sensitive estimates, not official warnings or guaranteed conditions. Clear the local default with `--disable`. Unit tests mock the API; live requests need network access and real integration verification.
-
-### Model-selected skills
-
-Every conversational turn starts with a small, separate model-based skill selector using Ollama's structured JSON output. It selects `reply`, `grass`, `weather`, or `both` using the latest message and recent dialogue. No keyword routing is used. Only validated read-only calls execute, and at most one call per registered skill is allowed in that turn. An invalid decision is retried once. The character model then receives actual results and generates the user-facing answer; the selection JSON and tool commands are not chat messages. A normal reply requires an extra short model inference, but does not execute any external skill.
-
-The console prints `Skill decision: reply` (or the selected skill names), followed by actual calls, JSON results and execution times when applicable. Autonomous activity selection continues to use its separate bounded life scheduler. Skill results are transient evidence rather than permanent profile facts. The selector's JSON contract and tool routing have offline unit tests; real model intent selection and live providers must be verified locally.
+Skill implementations and detailed setup instructions are maintained privately. See [skills/README.md](skills/README.md) for the public overview.
 
 ### Task-specific thinking
 
@@ -129,7 +103,7 @@ Chat history and current inputs retain their original recorded message times, wi
 - `core/`: application, conversation pipeline, autonomous life engine, and legacy follow-up module.
 - `memory/`: private and incremental cloud memory.
 - `integrations/`: external conversation adapters.
-- `skills/`: skill router, per-skill code and setup files.
+- `skills/`: public documentation; authorized installations overlay the private implementation locally.
 - `web/`: local web interface.
 - `setup/`: runtime setup and dependency lists.
 - `tests/`: development regression tests (not run during ordinary startup).
@@ -166,6 +140,3 @@ Owner tasks use their public question directly with Gemini Google Search, withou
 
 The queue is bounded to eight outstanding tasks. The initial task classifier examines the latest 16 dialogue records and emits one operation per scan, so old or multiple requests can be missed; an explicit renewed request can recover an unrecognized task. Live model classification, grounding quality and Discord delivery require local verification.
 
-### Optional Gemini knowledge channel
-
-Run `skills/gemini/SETUP_GEMINI.bat` after the first EVA startup. The hidden key prompt saves credentials only in ignored `secrets/gemini.json`. Default model is `gemini-3.8-flash`, Google Search enabled (Gemini can search when useful, but a missing grounding result does not trigger a retry), unlimited daily requests and unlimited turns per autonomous conversation by default (both limits are 0). Both limits are configurable during setup or by running `skills/gemini/SET_GEMINI_LIMITS.bat` without re-entering the API key. Set `daily_calls` or `max_turns` in `secrets/gemini.json` to `0` for unlimited requests or turns respectively. Existing explicit limits are preserved; missing limit fields default to unlimited. Restart EVA after changing these settings. Unlimited requests can incur substantial charges; provider quotas and billing still apply. Set `project_id` for a standard Google Cloud global endpoint or leave it empty for an express-mode key; `backend: developer` selects the Gemini Developer API instead. Use the optional billable connection test to verify access. Without a configured key, the existing arXiv/Hacker News workflow is unchanged. Invalid configuration, API failure or exhausted limits do not silently fall back to websites. The local model chooses questions, follow-ups and private knowledge notes; the external model receives only the generated questions and current external conversation, not the raw private archive or owner profile. Prompt-based privacy safeguards and obvious-credential filtering are not a guarantee against model disclosure; disable the integration for sensitive conversations. AI-generated notes identify Gemini as their origin; new notes omit routine source lists and accept substantive answers without search references. The request count is a local limit, not a guaranteed monetary cap; search queries may incur separate charges. No Gemini-generated material is published to the public source archive. EVA independently selects the public topic and opening addressed to Gemini as a peer, rather than forwarding owner-facing dialogue or a decision draft. Recognizable owner-directed greetings are rejected before transmission. EVA dialogue is pale purple (matching THINKING); Gemini dialogue is cyan. The local console shows EVA's question, the complete Gemini reply returned by the API, the search-used flag and finish reason, the continue/stop decision, and whether a knowledge note was saved locally with its database ID. A queued private sync is not confirmation of upload. Keep console logs private; recognizable credentials are redacted but redaction is not exhaustive. Autonomous activity decisions run without thinking, using at least 8192 context tokens and up to 768 generated tokens. Gemini quota and turn limits are enforced by the application, never exposed to the autonomous decision model. The explore action is offered only when the application determines exploration is eligible. Gemini responses use a 3072-token output budget; the application no longer slices replies at 1800 characters or the generic local prompt limit. Provider-side output limits and Ollama context capacity still apply. Missing search metadata does not prevent learning or task completion, but EVA must not describe it as confirmed live retrieval. Later conversation turns can use Google Search when useful. Each turn uses one API request; actual search usage may incur additional charges. Gemini is asked to omit citations unless explicitly requested; the provider may still return grounding metadata. Completion logs include reported prompt token count and context size. Gemini opening questions remain non-thinking. For supported Qwen models, follow-up analysis runs as an independent concise Chinese thinking stage (technical terms may remain English) with a 2048-token generation budget and at least 8192 context tokens. It avoids repeated role/rule checks and does not request JSON. New Gemini knowledge notes prefer Chinese, while the external dialogue language remains unrestricted; existing memories and source metadata are preserved. A second non-thinking request (1024 output tokens) formats the assessment and original Gemini answer into the validated decision schema. If the analysis reaches the generation limit, a bounded excerpt of the generated reasoning and partial answer is carried into the decision instead of discarding it. These transient drafts are not stored as memory or transmitted to Gemini; only validated questions and selected knowledge notes are used. Invalid decisions get one non-thinking retry. Neither a minimum conversation length nor knowledge retention is forced. Each stage checks for interruption before proceeding; extra local inference can increase latency but does not itself consume additional Gemini calls.
