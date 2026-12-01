@@ -79,7 +79,7 @@ The private repository visibility and identity are checked before writes. Legacy
 
 `python -m unittest discover -s tests -v`
 
-Offline test cases cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, incremental uploads, lazy archive retrieval, failed-upload retention, conflict handling, visibility guards and public/private separation. Public GitHub Actions runs compile checks and the independent console tests; full integration and skill tests run in the private skill repository. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
+Offline test cases cover encryption, wrong keys, corrupt ciphertext, persistence, restoring a new device, incremental uploads, lazy archive retrieval, failed-upload retention, conflict handling, visibility guards and public/private separation. Public GitHub Actions runs compile checks and the independent console, Gemini and Weather tests; full integration and skill tests run in the private skill repository. Real Ollama, GPU, live search and GitHub App connectivity require integration testing on your machine. No benchmark or capability-improvement result is claimed.
 
 ## Roadmap
 
@@ -87,7 +87,7 @@ Sharded cloud indexes and metadata, disk-byte quota and explicit memory deletion
 
 ### Skills
 
-Skill implementations and detailed setup instructions are maintained privately. See [skills/README.md](skills/README.md) for the public overview.
+Gemini and Weather implementations are public. Personal integrations and their router remain in the private package. See [skills/README.md](skills/README.md).
 
 ### Task-specific thinking
 
@@ -103,7 +103,7 @@ Chat history and current inputs retain their original recorded message times, wi
 - `core/`: application, conversation pipeline, autonomous life engine, and legacy follow-up module.
 - `memory/`: private and incremental cloud memory.
 - `integrations/`: external conversation adapters.
-- `skills/`: public documentation; authorized installations overlay the private implementation locally.
+- `skills/`: public Gemini and Weather implementations and documentation; authorized installations overlay personal integrations locally.
 - `web/`: local web interface.
 - `setup/`: runtime setup and dependency lists.
 - `tests/`: development regression tests (not run during ordinary startup).

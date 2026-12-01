@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECKOUT = ROOT / ".eva-private-skills"
 MANIFEST = ROOT / ".eva-private-skills-manifest.json"
 REMOTE = "https://github.com/xinxinshen2/EVA-Private-Skills.git"
-TESTS = {"tests/test_gemini.py", "tests/test_grass.py", "tests/test_weather.py", "tests/test_skill_router.py"}
-REQUIRED = {"skills/__init__.py", "skills/router.py", "skills/gemini/gemini.py",
-            "skills/grass/grass.py", "skills/weather/weather.py"}
+TESTS = {"tests/test_grass.py", "tests/test_skill_router.py", "tests/test_alas.py"}
+REQUIRED = {"skills/router.py", "skills/grass/grass.py"}
+PUBLIC_PATHS = ["skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
 
 def git(*args, cwd=ROOT):
     return subprocess.check_output(["git", *args], cwd=cwd)
@@ -25,7 +25,7 @@ def allowed(name):
     p = PurePosixPath(name)
     return (not p.is_absolute() and all(re.fullmatch(r"[A-Za-z0-9_.-]+", v)
             and v not in (".", "..") and not v.startswith(".") for v in p.parts)
-            and ((name.startswith("skills/") and name != "skills/README.md"
+            and (((name.startswith(("skills/grass/", "skills/alas/")) or name == "skills/router.py")
                   and p.suffix.lower() in {".py", ".bat", ".json", ".js", ".html", ".md", ".css"})
                  or name in TESTS))
 
@@ -38,7 +38,8 @@ def target(name):
     return p
 
 def sync():
-    if git("ls-files", "--", "skills").decode().strip() != "skills/README.md":
+    tracked = set(git("ls-files", "--", "skills", "tests").decode().splitlines())
+    if not set(PUBLIC_PATHS) <= tracked or any(allowed(n) for n in tracked):
         raise RuntimeError("Update the public EVA repository before installing private skills.")
     if CHECKOUT.is_symlink() or MANIFEST.is_symlink():
         raise RuntimeError("Unsafe private checkout or manifest path.")
@@ -54,14 +55,18 @@ def sync():
         git("merge", "--ff-only", "FETCH_HEAD", cwd=CHECKOUT)
     revision = git("rev-parse", "HEAD", cwd=CHECKOUT).decode().strip()
     old = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.exists() else {}
-    if not isinstance(old, dict) or any(not allowed(n) or not isinstance(h,str) or not re.fullmatch(r"[a-f0-9]{64}",h) for n,h in old.items()):
+    if not isinstance(old, dict) or any((not allowed(n) and n not in PUBLIC_PATHS) or not isinstance(h,str) or not re.fullmatch(r"[a-f0-9]{64}",h) for n,h in old.items()):
         raise RuntimeError("Invalid local private skill manifest.")
+    # Formerly private files are now tracked by the public checkout; never delete or overwrite them.
+    old = {n:h for n,h in old.items() if n not in PUBLIC_PATHS}
     incoming = {}
     for record in git("ls-tree", "-r", "-z", revision, "--", "skills", "tests", cwd=CHECKOUT).split(b"\0"):
         if not record:
             continue
         meta, raw_name = record.split(b"\t", 1)
         name = raw_name.decode("utf-8")
+        if name in PUBLIC_PATHS:
+            continue  # compatible with the previous private package during transition
         if not allowed(name) or not meta.startswith((b"100644 blob ", b"100755 blob ")):
             raise RuntimeError("Unexpected file in private skill package: " + name)
         incoming[name] = git("show", revision + ":" + name, cwd=CHECKOUT)

@@ -44,6 +44,11 @@ if not errorlevel 1 (
   echo Update blocked: incoming source contains a protected local path.
   goto fail
 )
+rem Preserve compatible old overlay files before restoring public skills.
+if exist "setup\migrate_skill_layout.py" (
+  py -3 -m setup.migrate_skill_layout
+  if errorlevel 1 goto fail
+)
 git merge --ff-only --no-overwrite-ignore FETCH_HEAD
 if errorlevel 1 goto fail
 if not exist "secrets" mkdir "secrets"
