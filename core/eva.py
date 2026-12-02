@@ -1118,7 +1118,7 @@ def run_chat(body, emit=None):
         memory = retrieve(msg, s, now=now)
         system = conversation_system(s, memory, history, [received_at], now=datetime.fromtimestamp(now).astimezone())
         dialogue = dialogue_messages(history, now=now)
-        turn = router.Turn(model_request(s, system, timed_message(msg, received_at, now), stream=True, history=dialogue))
+        turn = router.Turn(model_request(s, system, timed_message(msg, received_at, now), stream=True, history=dialogue), message=msg)
         # First classify intent using a constrained, hidden model response.
         while not turn.ready:
             draft = stream_request(turn.request, lambda event: None)

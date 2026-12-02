@@ -287,18 +287,17 @@ def fallback(records, message=""):
 
 class Turn:
     """One constrained selection, one optional repair, at most two actual calls."""
-    def __init__(self,request):
+    def __init__(self,request, message=None):
         self.base=copy.deepcopy(request)
         self.request=decision_request(self.base)
         log("SKILL", "Skill selector: thinking " + ("on" if self.request.get("think") is True else "off"))
-        self.message=next((m["content"] for m in reversed(request["messages"]) if m.get("role")=="user"),"")
+        self.message=message if message is not None else next((m["content"] for m in reversed(request["messages"]) if m.get("role")=="user"),"")
         self.records=[]
         self.retried=False
         self.calls=[]
         self.ready=False
         # An exact owner command bypasses model selection for this read-only tool.
-        # Runtime timestamp wrappers can prefix the actual message, so only use
-        # the shortcut for a complete standalone control string.
+        # Use the raw user message supplied by the frontend, not timestamp metadata.
         if ALAS_INSTALLED and parse_call(self.message)==("alas",{}):
             self.calls=[("alas",{})]
             self.ready=True

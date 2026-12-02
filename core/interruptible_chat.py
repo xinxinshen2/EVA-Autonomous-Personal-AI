@@ -228,7 +228,7 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                         break
                     async with channel.typing():
                         s, history, prompt, request = await finish_thread(prepare, eva, batch, ids)
-                        turn = router.Turn(request)
+                        turn = router.Turn(request, message=prompt)
                         answer = None
                         while inbox.is_current(batch) and not turn.ready:
                             draft = await generate_current(eva, inbox, batch, turn.request)
