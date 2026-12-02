@@ -13,7 +13,7 @@ MANIFEST = ROOT / ".eva-private-skills-manifest.json"
 REMOTE = "https://github.com/xinxinshen2/EVA-Private-Skills.git"
 TESTS = {"tests/test_grass.py", "tests/test_skill_router.py", "tests/test_alas.py", "tests/test_browser_bridge.py"}
 REQUIRED = {"skills/grass/grass.py"}
-PUBLIC_PATHS = ["skills/router.py","skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
+PUBLIC_PATHS = ["skills/browser_bridge/__init__.py","skills/browser_bridge/bridge.py","skills/browser_bridge/native_host.bat","skills/router.py","skills/__init__.py","skills/gemini/SETUP_GEMINI.bat","skills/gemini/SET_GEMINI_LIMITS.bat","skills/gemini/__init__.py","skills/gemini/gemini.py","skills/weather/__init__.py","skills/weather/weather.py","tests/test_gemini.py","tests/test_weather.py"]
 
 def git(*args, cwd=ROOT):
     return subprocess.check_output(["git", *args], cwd=cwd)
@@ -25,7 +25,7 @@ def allowed(name):
     p = PurePosixPath(name)
     return (not p.is_absolute() and all(re.fullmatch(r"[A-Za-z0-9_.-]+", v)
             and v not in (".", "..") and not v.startswith(".") for v in p.parts)
-            and (((name.startswith(("skills/grass/", "skills/alas/", "skills/browser_bridge/")) )
+            and (((name.startswith(("skills/grass/", "skills/alas/")) )
                   and p.suffix.lower() in {".py", ".bat", ".json", ".js", ".html", ".md", ".css"})
                  or name in TESTS))
 
