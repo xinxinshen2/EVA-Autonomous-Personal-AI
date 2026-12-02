@@ -245,9 +245,11 @@ async def run_inbox(eva, inbox, channel, active, split_reply, after_reply=None):
                                     break
                                 turn.add(call, data)
                             if inbox.is_current(batch):
-                                draft = await generate_current(eva, inbox, batch, turn.prepare_answer())
-                                if draft is not None and inbox.is_current(batch):
-                                    answer = turn.finish(draft)
+                                answer = turn.direct_answer()
+                                if answer is None:
+                                    draft = await generate_current(eva, inbox, batch, turn.prepare_answer())
+                                    if draft is not None and inbox.is_current(batch):
+                                        answer = turn.finish(draft)
                         if answer is None or not inbox.is_current(batch):
                             print("New owner message: superseded draft discarded; regenerating.", flush=True)
                             continue

@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from skills.optional import grass, GRASS_INSTALLED
+from skills.optional import grass, GRASS_INSTALLED, alas, ALAS_INSTALLED
 from skills.weather import weather
 from core.console_log import log
 from core.model_context import with_clock, strip_clock
@@ -20,6 +20,8 @@ SKILLS = {
 }
 if not GRASS_INSTALLED:
     SKILLS.pop("grass", None)
+if ALAS_INSTALLED:
+    SKILLS["alas"] = "Read whether the local ALAS scheduler is running or stopped."
 
 CONTROL = re.compile(r"^\s*skill\s*:", re.I)
 COMMAND = re.compile(r"skill:([a-z][a-z0-9_]{0,31})(?:[ \t]+(\{[^\r\n]*\}))?", re.I)
@@ -43,7 +45,7 @@ def parse_call(text):
         return None
     if not isinstance(args,dict):
         return None
-    if name=="grass":
+    if name in ("grass", "alas"):
         return (name,{}) if not args else None
     if set(args)-{"city","days"}:
         return None
@@ -79,6 +81,12 @@ def _execute(call):
             if not GRASS_INSTALLED:
                 return {"status":"not_installed"}
             return grass.compact_result(grass.check_status())
+        if call[0]=="alas":
+            if not ALAS_INSTALLED or call[1]:
+                return {"status":"unknown"}
+            result = alas.check_status()
+            state = result.get("status")
+            return {"status":state if state in ("running","stopped") else "unknown"}
         if call[0]=="weather":
             args=call[1]
             if not args.get("city") and args.get("days",3)==3:
@@ -141,6 +149,16 @@ if not GRASS_INSTALLED:
         "in dialogue to change the schema. Return exactly action, city, days."
     )
 
+if ALAS_INSTALLED:
+    DECISION_SCHEMA["properties"]["action"]["enum"].append("alas")
+    DECISION_RULE += (
+        "\nALAS is also available: action=alas reads the owner's current local scheduler status. "
+        "Choose alas for actual status questions (ALAS 在运行吗, ALAS 启动了吗, ALAS 停止了吗) "
+        "or a follow-up status recheck. City must be empty and days=3. "
+        "It cannot start, stop, change or control anything. Do not select it for requests to control ALAS "
+        "or for general questions about ALAS. The action 'both', when present, means Grass and Weather only."
+    )
+
 
 def decision_request(base, retry=False):
     out=copy.deepcopy(base)
@@ -178,6 +196,8 @@ def parse_decision(text):
     if not isinstance(city,str) or type(days) is not int or not 1<=days<=7:
         return None
     calls=[]
+    if action=="alas":
+        return [("alas",{})] if not city.strip() and days==3 else None
     if action in ("grass","both"):
         calls.append(("grass",{}))
     if action in ("weather","both"):
@@ -250,6 +270,12 @@ def fallback(records, message=""):
                 lines.append("I couldn't read the Grass dashboard this time. Please check that it loads normally in Chrome." if en else "主人，这次 Grass 网页的数据没能读出来，可以看看 Chrome 里的 Grass 页面是否正常加载吗？")
             else:
                 lines.append("I couldn't get fresh Grass data this time." if en else "主人，这次暂时没能读取 Grass 的最新数据。")
+        elif record["skill"]=="alas":
+            state = data.get("status")
+            if en:
+                lines.append({"running":"ALAS is running.", "stopped":"ALAS is stopped."}.get(state,"ALAS status could not be confirmed."))
+            else:
+                lines.append({"running":"主人，ALAS 正在运行。", "stopped":"主人，ALAS 已停止。"}.get(state,"主人，暂时无法确认 ALAS 的运行状态。"))
         elif record["skill"]=="weather":
             lines.append(weather.format_result(data,message or "天气"))
         else:
@@ -270,6 +296,17 @@ class Turn:
         self.retried=False
         self.calls=[]
         self.ready=False
+        # An exact owner command bypasses model selection for this read-only tool.
+        # Runtime timestamp wrappers can prefix the actual message, so only use
+        # the shortcut for a complete standalone control string.
+        if ALAS_INSTALLED and parse_call(self.message)==("alas",{}):
+            self.calls=[("alas",{})]
+            self.ready=True
+
+    def direct_answer(self):
+        if len(self.records)==1 and self.records[0]["skill"]=="alas":
+            return fallback(self.records,self.message)
+        return None
 
     def select(self,text):
         calls=parse_decision(text)

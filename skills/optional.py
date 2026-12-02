@@ -44,3 +44,11 @@ except ModuleNotFoundError as exc:
     GRASS_INSTALLED = False
 else:
     GRASS_INSTALLED = True
+
+try:
+    alas = import_module("skills.alas.alas")
+except ModuleNotFoundError as exc:
+    if exc.name not in {"skills.alas", "skills.alas.alas"}:
+        raise
+    alas = None
+ALAS_INSTALLED = alas is not None

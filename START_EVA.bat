@@ -14,7 +14,10 @@ if exist "secrets\private_skills_enabled" set "EVA_PRIVATE=1"
 if exist "secrets\grass_extension_enabled" set "EVA_PRIVATE=1"
 if exist ".eva-private-skills\.git" set "EVA_PRIVATE=1"
 if exist ".eva-private-skills-manifest.json" set "EVA_PRIVATE=1"
-if defined EVA_PRIVATE if not exist "skills\grass\grass.py" (
+set "EVA_SKILLS_MISSING="
+if not exist "skills\grass\grass.py" set "EVA_SKILLS_MISSING=1"
+if not exist "skills\alas\alas.py" set "EVA_SKILLS_MISSING=1"
+if defined EVA_PRIVATE if defined EVA_SKILLS_MISSING (
   echo Installing enabled private skills...
   py -3 -m setup.sync_private_skills
   if errorlevel 1 echo Private skill installation unavailable. Starting public capabilities only.

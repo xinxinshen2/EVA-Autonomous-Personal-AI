@@ -1128,8 +1128,10 @@ def run_chat(body, emit=None):
             turn.add(call, router.execute(call))
         # Only the actual character reply is streamed to the user.
         gate = router.StreamGate(emit or (lambda event: None))
-        draft = stream_request(turn.prepare_answer(), gate)
-        answer = turn.finish(draft)
+        answer = turn.direct_answer()
+        if answer is None:
+            draft = stream_request(turn.prepare_answer(), gate)
+            answer = turn.finish(draft)
         gate.finish(answer)
         if emit is not None:
             emit({"type": "saving"})
