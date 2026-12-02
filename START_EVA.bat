@@ -17,6 +17,7 @@ if exist ".eva-private-skills-manifest.json" set "EVA_PRIVATE=1"
 set "EVA_SKILLS_MISSING="
 if not exist "skills\grass\grass.py" set "EVA_SKILLS_MISSING=1"
 if not exist "skills\alas\alas.py" set "EVA_SKILLS_MISSING=1"
+if not exist "skills\browser_bridge\bridge.py" set "EVA_SKILLS_MISSING=1"
 if defined EVA_PRIVATE if defined EVA_SKILLS_MISSING (
   echo Installing enabled private skills...
   py -3 -m setup.sync_private_skills

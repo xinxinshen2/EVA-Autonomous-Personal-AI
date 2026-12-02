@@ -22,3 +22,6 @@ data/
 /tests/test_grass.py
 /tests/test_skill_router.py
 /tests/test_alas.py
+
+/skills/browser_bridge/
+/tests/test_browser_bridge.py
