@@ -1,6 +1,6 @@
 """Shared authenticated Chrome Native Messaging transport.
 Keep the existing host ID, extension ID, pairing file and named pipe for upgrades.
-Only the two fixed read-only requests are permitted; never accept a URL or script.
+Only bounded declarative read requests are permitted; never execute supplied scripts.
 """
 import hashlib
 import hmac
@@ -15,6 +15,7 @@ import struct
 import sys
 import threading
 import time
+from skills.browser_bridge.protocol import validate_spec, validate_response
 
 ROOT = Path(__file__).resolve().parents[2]
 PAIR_FILE = ROOT / "secrets" / "grass_pairing.key"
@@ -26,21 +27,6 @@ LOCK = threading.Lock()
 def result(status, **extra):
     return {"status": status, "success": status in {"ok", "partial"},
             "checked_at": int(time.time()), **extra}
-
-def validate_result(action, obj):
-    if action == "check":
-        # Lazy import avoids a cycle with the Grass skill.
-        try:
-            from skills.grass.grass import validate_extension_result
-        except ModuleNotFoundError as exc:
-            if exc.name not in {"skills.grass", "skills.grass.grass"}:
-                raise
-            return result("not_installed")
-        return validate_extension_result(obj)
-    if action == "check_alas":
-        state = obj.get("status") if isinstance(obj, dict) else None
-        return {"status": state if state in ("running", "stopped") else "unknown"}
-    raise ValueError("Unknown browser action")
 
 def pairing_key():
     try:
@@ -85,9 +71,7 @@ def register_native_host():
         raise OSError("Windows only")
     import winreg
     # Preserve existing Windows registration and extension pairing.
-    launcher = ROOT / "skills" / "grass" / "native_host.bat"
-    if not launcher.is_file():
-        launcher = Path(__file__).with_name("native_host.bat")
+    launcher = Path(__file__).with_name("native_host.bat")
     if not launcher.is_file():
         raise OSError("Native host launcher missing")
     dest = ROOT / "secrets" / "grass_native_host.json"
@@ -149,16 +133,20 @@ def native_host(origin):
                 try:
                     if not conn.poll(3):
                         continue
-                    req = json.loads(conn.recv_bytes(4096))
+                    req = json.loads(conn.recv_bytes(32000))
                     if req == {"action": "ping"}:
                         conn.send_bytes(b'{"status":"ready"}')
                         continue
-                    if req not in ({"action": "check"}, {"action": "check_alas"}):
+                    if not isinstance(req, dict) or set(req) != {"action","spec"} or req["action"] != "read":
+                        conn.send_bytes(b'{"status":"bridge_error"}')
                         continue
-                    action = req["action"]
+                    try:
+                        spec = validate_spec(req["spec"])
+                    except (ValueError, TypeError):
+                        conn.send_bytes(b'{"status":"invalid_rule"}')
+                        continue
                     ident = secrets.token_hex(16)
-                    native_write(sink, {"type": "check", "id": ident,
-                                        "skill": "alas" if action == "check_alas" else "grass"})
+                    native_write(sink, {"type": "read", "id": ident, "spec": spec})
                     deadline = time.monotonic() + 28
                     obj = result("browser_timeout")
                     while time.monotonic() < deadline:
@@ -169,7 +157,7 @@ def native_host(origin):
                         if msg.get("type") != "result" or msg.get("id") != ident:
                             continue
                         try:
-                            obj = validate_result(action, msg.get("result"))
+                            obj = validate_response(spec, msg.get("result"))
                         except (ValueError, TypeError):
                             obj = result("dashboard_unrecognized")
                         break
@@ -182,22 +170,26 @@ def native_host(origin):
         listener.close()
 
 
-def bridge_check(key, wait=WAIT_SECONDS, action="check"):
+def bridge_check(key, wait=WAIT_SECONDS, action="read", spec=None):
     """One authenticated local named-pipe request. No TCP/HTTP listener."""
-    if action not in {"ping", "check", "check_alas"}:
+    if action not in {"ping", "read"}:
         return result("bridge_error")
+    try:
+        packet = {"action":action} if action == "ping" else {"action":"read","spec":validate_spec(spec)}
+    except (ValueError, TypeError):
+        return result("invalid_rule")
     if os.name != "nt":
         return result("unsupported_platform")
     try:
         with Client(pipe_address(key), family="AF_PIPE",
                     authkey=bytes.fromhex(key)) as conn:
-            conn.send_bytes(json.dumps({"action": action}).encode("utf-8"))
+            conn.send_bytes(json.dumps(packet, ensure_ascii=False).encode("utf-8"))
             if not conn.poll(wait):
                 return result("browser_timeout")
             obj = json.loads(conn.recv_bytes(128000))
             if not isinstance(obj, dict) or not isinstance(obj.get("status"), str):
                 return result("bridge_error")
-            return obj
+            return obj if action == "ping" else validate_response(packet["spec"], obj)
     except (OSError, EOFError, ValueError, TypeError):
         return result("extension_unavailable")
     except Exception:
@@ -205,16 +197,18 @@ def bridge_check(key, wait=WAIT_SECONDS, action="check"):
 
 
 
-def request(action):
-    if action not in {"check", "check_alas"}:
-        return result("bridge_error")
+def request(spec):
+    try:
+        spec = validate_spec(spec)
+    except (ValueError, TypeError):
+        return result("invalid_rule")
     key = pairing_key()
     if not key:
         return result("setup_required")
     if not LOCK.acquire(blocking=False):
         return result("busy")
     try:
-        return bridge_check(key, action=action)
+        return bridge_check(key, spec=spec)
     finally:
         LOCK.release()
 
