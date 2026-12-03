@@ -24,6 +24,86 @@ After completing initial memory recovery, open the Private character section, se
 
 Keep the initial character pack privately or delete the downloaded copy after verifying backup. It is not itself encrypted; local SQLite also remains unencrypted. Live2D animation and voice are not implemented.
 
+## Browser Bridge 3.0 (optional)
+
+EVA Browser Bridge is a reusable, public, read-only Chrome extension and local Python transport. It lets a trusted skill retrieve selected values from an authorized website using your existing browser session. The extension is independent of individual websites: each skill supplies its own declarative read rule and interprets the result locally.
+
+### Install and connect (Windows)
+
+1. Clone or update EVA, run `START_EVA.bat` once to create its Python environment, then close EVA.
+2. Run `skills/browser_bridge/SETUP_BRIDGE.bat`. It registers the Chrome Native Messaging host and prints a local pairing code. Keep the terminal open.
+3. In Chrome, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and choose `skills/browser_bridge/extension/`.
+4. Open the **EVA Browser Bridge** extension popup. Paste the pairing code, click **Save & connect**, and confirm that it reports **Connected**. Press Enter in the setup terminal to complete the connection test.
+5. In the popup's **Allowed website origin** field, enter each website origin needed by your skill (for example, `https://example.com`) and click **Allow site**. Approve Chrome's permission prompt. For local HTTP services, include the exact port, e.g. `http://127.0.0.1:8080`. Sign into the authorized website normally in Chrome.
+6. Keep that Chrome profile running. Start EVA again, or invoke the bridge directly from Python using the example below.
+
+Use **Remove site** to revoke an origin. If the extension disconnects, use **Connect** in its popup. The bridge does not require the owner's private GitHub repository, a paid API, Playwright or a separate Chromium installation.
+
+### Upgrading from an older extension
+
+Close EVA and Chrome, then run `UPDATE_EVA.bat`. If your previous unpacked extension was installed from a private skill directory, remove it in Chrome and repeat the public setup above. Load the new public extension directory, reuse the existing local pairing code printed by setup, and authorize your sites again if needed. Do not delete `secrets/` or create a new pairing key unnecessarily. For subsequent updates, reload the public extension in `chrome://extensions` and reconnect if necessary. Private skills are updated separately by the existing owner-only synchronization mechanism.
+
+### Example: writing a browser-reading skill
+
+Run Python from the EVA repository root, using its existing virtual environment. The following illustrative rule targets a demo page containing a visible element such as `<span id="status">Online</span>`. Replace the example URL and selector with your own authorized test page; example.com itself does not provide this element.
+
+```python
+from skills.browser_bridge import bridge
+
+SPEC = {
+    "url": "https://example.com/status",
+    "origins": ["https://example.com"],
+    "fields": {
+        "state": {
+            "mode": "match",
+            "selector": "#status",
+            "pattern": r"^(?:online|offline)$",
+        },
+    },
+    "required": ["state"],
+}
+
+response = bridge.request(SPEC)
+values = response.get("fields", {}).get("state", [])
+state = values[0].lower() if (
+    response.get("status") == "ok" and len(values) == 1
+) else "unknown"
+print(state)
+```
+
+For example, save this as a local script and run it with `.venv\Scripts\python.exe your_skill.py`. The expected bridge response for the illustrative Online element is:
+
+```json
+{"status": "ok", "fields": {"state": ["Online"]}}
+```
+
+The generic reader supports three field modes:
+
+| Mode | Required field keys | Purpose |
+| --- | --- | --- |
+| `match` | `mode`, `selector`, `pattern` | Match bounded visible text from specified DOM elements. |
+| `label` | `mode`, `selector`, `label`, `pattern` | Locate a label and read a matching nearby value. |
+| `column` | `mode`, `headers`, `columns`, `fallback`, `pattern` | Read matching statuses or values from a recognized table column. Header groups contain alternative names; fallback is a zero-based column index. |
+
+Every rule includes `url`, `origins`, `fields`, and `required`. The URL must have an explicit path and no embedded credentials, query string or fragment. Origins must be canonical HTTPS origins or local HTTP origins; authorization is exact, including ports. Use narrow regular expressions compatible with both Python and JavaScript. The protocol supports up to 12 fields and five origins. Required fields help the reader determine when a page is ready; a successful transport response may still be incomplete, so the skill must check the actual values before reporting a result.
+
+Keep website-specific rules and business logic in your own skill module (for example, `browser_rules.py`). Adding a new website does not require modifying the extension, provided its data fits the supported read modes. To expose the new skill to EVA's natural-language dispatcher, explicitly register its validated adapter in the router; creating a Python file alone does not register a callable skill.
+
+### Troubleshooting and privacy
+
+| Result | Meaning / action |
+| --- | --- |
+| `permission_required` | Authorize the target origin in the extension popup. |
+| `setup_required` | Run the bridge setup and pair the extension. |
+| `extension_unavailable` | Open the paired Chrome profile and reconnect. |
+| `login_required` | Sign in normally on the website. |
+| `dashboard_unrecognized` / `browser_timeout` | Check the page, selectors and loading state. Do not interpret a failed read as a confirmed offline state. |
+| `invalid_rule` | Check the rule structure, allowed origin, selectors and regular expressions. |
+
+The bridge uses authenticated local Chrome Native Messaging and a Windows named pipe, not a public TCP service. Rules are supplied by trusted local code, not generated by the model. The extension does not accept arbitrary JavaScript, shell commands, cookie reads, form values or browser storage reads. It restricts reads to approved origins and bounded matching values. Still, authorize only trusted sites and write narrow rules that avoid sensitive visible text. A read can activate or refresh a tab; use only pages safe to visit. Keep the pairing code and local credentials private. Live website compatibility requires testing in your own Chrome session.
+
+See [Browser Bridge documentation](skills/browser_bridge/README.md) and [protocol implementation](skills/browser_bridge/protocol.py) for further details.
+
 ## Updating on Windows
 
 For a Git clone, stop EVA and double-click `UPDATE_EVA.bat`. It uses a fast-forward-only update, refuses tracked local changes, and never uses reset or clean. Local ignored `data/`, `secrets/` and `.venv/` are preserved during normal updates. It also checks that the incoming tree does not track these paths or common key/database file extensions. For opted-in owner installations, the updater also installs the private skill package with your authorized Git client. Public installations never need private access. If access fails, run `SYNC_PRIVATE_SKILLS.bat` after authenticating. Back up your PEM and data separately. ZIP downloads must be replaced manually or cloned first.
@@ -103,7 +183,7 @@ Chat history and current inputs retain their original recorded message times, wi
 - `core/`: application, conversation pipeline, autonomous life engine, and legacy follow-up module.
 - `memory/`: private and incremental cloud memory.
 - `integrations/`: external conversation adapters.
-- `skills/`: public Gemini and Weather implementations and documentation; authorized installations overlay personal integrations locally.
+- `skills/`: public router, Gemini, Weather and Browser Bridge (including the generic Chrome extension); authorized installations overlay personal integrations locally.
 - `web/`: local web interface.
 - `setup/`: runtime setup and dependency lists.
 - `tests/`: development regression tests (not run during ordinary startup).
