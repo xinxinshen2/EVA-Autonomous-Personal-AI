@@ -67,6 +67,7 @@ SYNC_LAST_ATTEMPT = 0
 REINDEX_LAST_ATTEMPT = 0
 SYNC_REQUESTED = threading.Event()
 SYNC_RETRY_SECONDS = 30
+WEB_LIFE = None
 
 TOKEN = re.compile(r"[\w]+", re.UNICODE)
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?\Z")
@@ -786,7 +787,24 @@ async def lifespan(app, managed_life=False):
     # A pending journal remains on SSD even if shutdown cannot finish a network request.
 
 
-app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def web_lifespan(app):
+    global WEB_LIFE
+    from integrations.web_life import WebLife
+    import sys
+    # Discord continues to call the original shared DB/sync lifespan directly.
+    # Disable the legacy autonomous scheduler in web mode to prevent double work.
+    async with lifespan(app, managed_life=True):
+        runtime = WebLife(sys.modules[__name__])
+        WEB_LIFE = runtime
+        try:
+            async with runtime.running():
+                yield
+        finally:
+            WEB_LIFE = None
+
+
+app = FastAPI(lifespan=web_lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
@@ -946,6 +964,8 @@ def configure(body: dict):
         if s["private_sync"] and not re.fullmatch(r"[A-Za-z0-9_.-]+/EVA-Private-Memory", s["private_repo"], re.I):
             raise HTTPException(400, "Set the private memory repository before enabling sync.")
         save_settings(s)
+        if WEB_LIFE is not None and "life_engine" in body:
+            WEB_LIFE.settings_changed(s["life_engine"])
         return {"ok": True}
 
     finally:
@@ -953,9 +973,23 @@ def configure(body: dict):
 
 @app.post("/api/explore")
 def run_explore(body: dict):
+    if WEB_LIFE is not None:
+        if not WEB_LIFE.wake("explore"):
+            raise HTTPException(409, "Life Engine disabled or owner chat has priority")
+        return {"ok": True, "queued": True}
     if not start_explore():
         raise HTTPException(409, "EVA is busy")
     return {"ok": True}
+
+
+@app.post("/api/life/wake")
+def web_wake(body: dict):
+    action = body.get("action")
+    if action is not None and (not isinstance(action, str) or action not in {"rest","chat","explore","reflect","share","grass_check","weather_check"}):
+        raise HTTPException(400, "Unknown life action")
+    if WEB_LIFE is None or not WEB_LIFE.wake(action):
+        raise HTTPException(409, "Life Engine disabled or owner chat has priority")
+    return {"ok": True, "queued": True}
 
 
 @app.post("/api/chat")
@@ -1106,9 +1140,14 @@ def run_chat(body, emit=None):
     msg = bounded(body.get("message"), 4000).strip()
     if not msg:
         raise HTTPException(400, "Empty message")
-    if not LOCK.acquire(blocking=False):
-        raise HTTPException(409, "EVA is busy; pause exploration or try again later")
+    runtime = WEB_LIFE
+    if runtime is not None and not runtime.begin_chat():
+        raise HTTPException(409, "Another web reply is already in progress")
+    acquired = False
     try:
+        acquired = LOCK.acquire(timeout=15) if runtime is not None else LOCK.acquire(blocking=False)
+        if not acquired:
+            raise HTTPException(409, "EVA is busy; retry shortly")
         STATE["activity"] = "chatting"
         s = settings()
         received_at = time.time()
@@ -1154,11 +1193,16 @@ def run_chat(body, emit=None):
             pass
         request_sync()
         return {"answer": answer, "memory": "cached; cloud sync queued" if s["private_sync"] else "cached locally; cloud sync disabled"}
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(503, "Local model unavailable or response invalid; check Ollama and model name")
     finally:
-        STATE["activity"] = "idle"
-        LOCK.release()
+        if acquired:
+            STATE["activity"] = "idle"
+            LOCK.release()
+        if runtime is not None:
+            runtime.end_chat()
 
 
 @app.post("/api/chat/stream")

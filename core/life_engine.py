@@ -775,7 +775,7 @@ class LifeEngine:
             return False
         await finish_thread(tm.failure, self.eva, task)
         if task["attempts"]+1 == tm.MAX_ATTEMPTS and self.valid(epoch):
-            await self.channel.send("主人，之前的查询暂时没有得到完整答案。我保留了任务；可以用 !wake explore 再试一次。")
+            await getattr(self.channel, "send_notice", self.channel.send)("主人，之前的查询暂时没有得到完整答案。我保留了任务；可以用 !wake explore 再试一次。")
         return False
 
     async def research_task(self, epoch, task, cfg):
@@ -873,7 +873,7 @@ class LifeEngine:
         # This is an explicit requested operational alert, not casual proactive chat.
         if not self.valid(epoch) or not grass.available() or not grass.needs_login_notice(obj):
             return False
-        await self.channel.send(grass.format_result(obj))
+        await getattr(self.channel, "send_notice", self.channel.send)(grass.format_result(obj))
         await finish_thread(grass.mark_login_notified)
         return True
 
