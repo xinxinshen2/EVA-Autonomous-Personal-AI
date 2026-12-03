@@ -125,11 +125,14 @@ async function readTab(spec) {
     else{tab=await chrome.tabs.create({windowId:win.id,url:spec.url,active:true});created=true;}
     if(win.state==="minimized")await chrome.windows.update(win.id,{state:"normal",focused:true});
     else if(!win.focused)await chrome.windows.update(win.id,{focused:true});
-    const deadline=Date.now()+22000;let last=null,lastKey="",best=null,bestScore=0;
+    const deadline=Date.now()+22000;let last=null,lastKey="",stable=false;
     while(Date.now()<deadline){
       const current=await chrome.tabs.get(tab.id);
       if(current.status==="complete"&&current.url){
-        if(!allowed.includes(new URL(current.url).origin))return {status:"unexpected_page"};
+        const actual=new URL(current.url), target=new URL(spec.url);
+        if(!allowed.includes(actual.origin))return {status:"unexpected_page"};
+        if(actual.pathname.replace(/\/$/,"")!==target.pathname.replace(/\/$/,""))
+          return {status:/\/(?:login|sign-in|signin)(?:\/|$)/i.test(actual.pathname)?"login_required":"unexpected_page"};
         try{
           const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:readDOM,args:[effective]});
           const v=r?.result;
@@ -137,16 +140,16 @@ async function readTab(spec) {
           if(v?.status==="ok"){
             const score=Object.values(v.fields).filter(a=>a.some(Boolean)).length;
             const key=JSON.stringify(v);
-            if(score>0&&score>=bestScore){best=v;bestScore=score;}
-            if(score>0&&key===lastKey&&spec.required.every(k=>v.fields[k]?.length&&v.fields[k].every(Boolean)))return v;
+            stable=score>0&&key===lastKey;
+            if(stable&&spec.required.every(k=>v.fields[k]?.length&&v.fields[k].every(Boolean)))return v;
             last=v;lastKey=key;
           }
-        }catch(_){lastKey="";}
-      }
+        }catch(_){last=null;lastKey="";stable=false;}
+      }else{last=null;lastKey="";stable=false;}
       await sleep(700);
     }
     // Return latest observation only: do not reuse stale successful observations.
-    return last&&Object.values(last.fields).some(a=>a.some(Boolean))?last:{status:"dashboard_unrecognized"};
+    return stable&&last?last:{status:"dashboard_unrecognized"};
   }catch(_){return {status:"browser_error"};}
   finally{
     if(tab?.id!==undefined){

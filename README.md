@@ -108,7 +108,7 @@ Chat history and current inputs retain their original recorded message times, wi
 - `setup/`: runtime setup and dependency lists.
 - `tests/`: development regression tests (not run during ordinary startup).
 
-Use the root `START_EVA.bat`, `START_WEB.bat` and `UPDATE_EVA.bat` as before. Existing local `data/`, `secrets/` and `.venv/` remain at the repository root; no migration of local private data is needed. The Grass extension path is unchanged.
+Use the root `START_EVA.bat`, `START_WEB.bat` and `UPDATE_EVA.bat` as before. Existing local `data/`, `secrets/` and `.venv/` remain at the repository root; no migration of local private data is needed. The Browser Bridge 3.0 extension is now public at `skills/browser_bridge/extension/`. Existing unpacked installations must migrate to that directory once using `skills/browser_bridge/SETUP_BRIDGE.bat`; the original pairing key can be reused. Website access must be explicitly authorized in the extension popup.
 
 ### Local console diagnostics
 
