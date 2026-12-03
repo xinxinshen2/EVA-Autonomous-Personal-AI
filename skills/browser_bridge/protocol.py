@@ -31,7 +31,10 @@ def selector(s):
 def pattern(p):
     require(isinstance(p,str) and 0<len(p)<=240)
     # Regexes are authored by trusted local code, not user/model input.
-    re.compile(p,re.I)
+    try:
+        re.compile(p,re.I)
+    except re.error as exc:
+        raise ValueError("Invalid read pattern") from exc
     return p
 
 def validate_spec(spec):
@@ -73,7 +76,7 @@ def validate_response(spec,obj):
     if not isinstance(obj,dict):
         return {"status":"bridge_error"}
     status=obj.get("status")
-    if status in FAILURES:
+    if isinstance(status,str) and status in FAILURES:
         return {"status":status}
     if status!="ok" or not isinstance(obj.get("fields"),dict):
         return {"status":"bridge_error"}
