@@ -16,7 +16,9 @@ def main():
     print(key)
     print("In the extension, Save & connect, then authorize each needed website origin.")
     input("Press Enter after it shows Connected. ")
-    return 0 if bridge.bridge_check(key,wait=3,action="ping").get("status")=="ready" else 1
+    diagnostic = bridge.bridge_check(key,wait=5,action="ping")
+    print("Connection test:", diagnostic)
+    return 0 if diagnostic.get("status")=="ready" else 1
 
 if __name__=="__main__":
     raise SystemExit(main())

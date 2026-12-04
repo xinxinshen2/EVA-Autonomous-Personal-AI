@@ -22,6 +22,8 @@ PAIR_FILE = ROOT / "secrets" / "grass_pairing.key"
 HOST_NAME = "com.eva.grass_reader"
 EXTENSION_ORIGIN = "chrome-extension://ghoojldgmffikmckceipmhjcdfmnakco"
 WAIT_SECONDS = 35
+PROTOCOL_VERSION = 4
+EXTENSION_VERSION = "3.1.0"
 LOCK = threading.Lock()
 
 def result(status, **extra):
@@ -111,6 +113,8 @@ def native_host(origin):
                             authkey=bytes.fromhex(key))
     except (OSError, EOFError, ValueError):
         return 1
+    compatible = (hello.get("protocol") == PROTOCOL_VERSION and
+                  hello.get("version") == EXTENSION_VERSION)
     messages = queue.Queue(maxsize=8)
 
     def receive_browser():
@@ -123,7 +127,7 @@ def native_host(origin):
 
     threading.Thread(target=receive_browser, daemon=True).start()
     try:
-        native_write(sink, {"type": "ready"})
+        native_write(sink, {"type": "ready", "protocol": PROTOCOL_VERSION})
         while True:
             try:
                 conn = listener.accept()
@@ -135,7 +139,27 @@ def native_host(origin):
                         continue
                     req = json.loads(conn.recv_bytes(32000))
                     if req == {"action": "ping"}:
-                        conn.send_bytes(b'{"status":"ready"}')
+                        diagnostic = {"status":"protocol_mismatch","protocol":PROTOCOL_VERSION}
+                        if compatible:
+                            ident = secrets.token_hex(16)
+                            native_write(sink, {"type":"ping","id":ident})
+                            diagnostic = {"status":"extension_no_reply","protocol":PROTOCOL_VERSION}
+                            until = time.monotonic() + 2
+                            while time.monotonic() < until:
+                                try:
+                                    msg = messages.get(timeout=max(0.01, until-time.monotonic()))
+                                except queue.Empty:
+                                    break
+                                if (msg.get("type") == "pong" and msg.get("id") == ident
+                                        and msg.get("protocol") == PROTOCOL_VERSION
+                                        and msg.get("version") == EXTENSION_VERSION):
+                                    diagnostic = {"status":"ready","protocol":PROTOCOL_VERSION,
+                                                  "extension_version":EXTENSION_VERSION}
+                                    break
+                        conn.send_bytes(json.dumps(diagnostic).encode("utf-8"))
+                        continue
+                    if not compatible:
+                        conn.send_bytes(b'{"status":"protocol_mismatch"}')
                         continue
                     if not isinstance(req, dict) or set(req) != {"action","spec"} or req["action"] != "read":
                         conn.send_bytes(b'{"status":"bridge_error"}')
@@ -148,13 +172,22 @@ def native_host(origin):
                     ident = secrets.token_hex(16)
                     native_write(sink, {"type": "read", "id": ident, "spec": spec})
                     deadline = time.monotonic() + 28
-                    obj = result("browser_timeout")
-                    while time.monotonic() < deadline:
+                    ack_deadline = time.monotonic() + 5
+                    acknowledged = False
+                    obj = result("extension_no_reply")
+                    while time.monotonic() < (deadline if acknowledged else ack_deadline):
                         try:
-                            msg = messages.get(timeout=max(0.01, deadline-time.monotonic()))
+                            until = deadline if acknowledged else ack_deadline
+                            msg = messages.get(timeout=max(0.01, until-time.monotonic()))
                         except queue.Empty:
                             break
-                        if msg.get("type") != "result" or msg.get("id") != ident:
+                        if msg.get("id") != ident:
+                            continue
+                        if msg.get("type") == "ack":
+                            acknowledged = True
+                            obj = result("browser_timeout")
+                            continue
+                        if msg.get("type") != "result":
                             continue
                         try:
                             obj = validate_response(spec, msg.get("result"))
@@ -181,6 +214,10 @@ def bridge_check(key, wait=WAIT_SECONDS, action="read", spec=None):
     if os.name != "nt":
         return result("unsupported_platform")
     try:
+        if action == "read":
+            health = bridge_check(key, wait=5, action="ping")
+            if health.get("status") != "ready":
+                return result(health.get("status", "bridge_error"))
         with Client(pipe_address(key), family="AF_PIPE",
                     authkey=bytes.fromhex(key)) as conn:
             conn.send_bytes(json.dumps(packet, ensure_ascii=False).encode("utf-8"))
@@ -189,7 +226,12 @@ def bridge_check(key, wait=WAIT_SECONDS, action="read", spec=None):
             obj = json.loads(conn.recv_bytes(128000))
             if not isinstance(obj, dict) or not isinstance(obj.get("status"), str):
                 return result("bridge_error")
-            return obj if action == "ping" else validate_response(packet["spec"], obj)
+            if action == "ping":
+                if obj.get("status") == "ready" and (obj.get("protocol") != PROTOCOL_VERSION
+                        or obj.get("extension_version") != EXTENSION_VERSION):
+                    return {"status":"protocol_mismatch","protocol":PROTOCOL_VERSION}
+                return obj
+            return validate_response(packet["spec"], obj)
     except (OSError, EOFError, ValueError, TypeError):
         return result("extension_unavailable")
     except Exception:

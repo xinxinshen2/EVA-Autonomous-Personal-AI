@@ -24,7 +24,7 @@ After completing initial memory recovery, open the Private character section, se
 
 Keep the initial character pack privately or delete the downloaded copy after verifying backup. It is not itself encrypted; local SQLite also remains unencrypted. Live2D animation and voice are not implemented.
 
-## Browser Bridge 3.0 (optional)
+## Browser Bridge 3.1 (optional)
 
 EVA Browser Bridge is a reusable, public, read-only Chrome extension and local Python transport. It lets a trusted skill retrieve selected values from an authorized website using your existing browser session. The extension is independent of individual websites: each skill supplies its own declarative read rule and interprets the result locally.
 
@@ -96,6 +96,7 @@ Keep website-specific rules and business logic in your own skill module (for exa
 | `permission_required` | Authorize the target origin in the extension popup. |
 | `setup_required` | Run the bridge setup and pair the extension. |
 | `extension_unavailable` | Open the paired Chrome profile and reconnect. |
+| `protocol_mismatch` / `extension_no_reply` | Update EVA and reload the public 3.1.0 extension. The new ping verifies the actual browser reply. |
 | `login_required` | Sign in normally on the website. |
 | `dashboard_unrecognized` / `browser_timeout` | Check the page, selectors and loading state. Do not interpret a failed read as a confirmed offline state. |
 | `invalid_rule` | Check the rule structure, allowed origin, selectors and regular expressions. |
@@ -188,7 +189,7 @@ Chat history and current inputs retain their original recorded message times, wi
 - `setup/`: runtime setup and dependency lists.
 - `tests/`: development regression tests (not run during ordinary startup).
 
-Use the root `START_EVA.bat`, `START_WEB.bat` and `UPDATE_EVA.bat` as before. Existing local `data/`, `secrets/` and `.venv/` remain at the repository root; no migration of local private data is needed. The Browser Bridge 3.0 extension is now public at `skills/browser_bridge/extension/`. Existing unpacked installations must migrate to that directory once using `skills/browser_bridge/SETUP_BRIDGE.bat`; the original pairing key can be reused. Website access must be explicitly authorized in the extension popup.
+Use the root `START_EVA.bat`, `START_WEB.bat` and `UPDATE_EVA.bat` as before. Existing local `data/`, `secrets/` and `.venv/` remain at the repository root; no migration of local private data is needed. The Browser Bridge 3.1 extension is now public at `skills/browser_bridge/extension/`. Existing unpacked installations must migrate to that directory once using `skills/browser_bridge/SETUP_BRIDGE.bat`; the original pairing key can be reused. Website access must be explicitly authorized in the extension popup.
 
 ### Local console diagnostics
 

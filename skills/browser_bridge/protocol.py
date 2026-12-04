@@ -7,7 +7,8 @@ from urllib.parse import urlsplit
 
 FAILURES = {"unknown","browser_error","browser_timeout","bridge_error","extension_unavailable",
             "setup_required","busy","unsupported_platform","invalid_rule","permission_required",
-            "unexpected_page","dashboard_unrecognized","access_blocked","login_required"}
+            "unexpected_page","dashboard_unrecognized","access_blocked","login_required",
+            "protocol_mismatch","extension_no_reply"}
 NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 def require(ok):
     if not ok:

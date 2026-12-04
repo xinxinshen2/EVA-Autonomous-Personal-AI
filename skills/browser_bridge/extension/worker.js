@@ -1,7 +1,10 @@
 // No cookies, token extraction, account actions or arbitrary URL commands.
 const HOST = "com.eva.grass_reader";
+const PROTOCOL = 4;
+const VERSION = chrome.runtime.getManifest().version;
 let port = null, ready = false, connecting = null, lastError = "";
 let busy = false;
+let protocolError = "";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function arm() {
@@ -11,7 +14,7 @@ async function arm() {
 importScripts("reader.js");
 
 async function connect(){
-  if(ready && port)return "Connected. Waiting for EVA requests.";
+  if(ready && port)return "Connected (v"+VERSION+"). Waiting for EVA requests.";
   if(connecting)return connecting;
   connecting=(async()=>{
     await arm();
@@ -20,6 +23,7 @@ async function connect(){
     if(port){try{port.disconnect();}catch(_){}}
     ready=false;
     lastError="";
+    protocolError="";
     return await new Promise(resolve=>{
       let p;
       try{p=chrome.runtime.connectNative(HOST);port=p;}
@@ -30,18 +34,31 @@ async function connect(){
         finish("Native host connection timed out. Run setup and reconnect.");
       },8000);
       p.onDisconnect.addListener(()=>{
-        const error=chrome.runtime.lastError?.message||"Native host disconnected.";
+        const error=protocolError||chrome.runtime.lastError?.message||"Native host disconnected.";
         if(port===p){port=null;ready=false;lastError=error;}
         finish("Disconnected: "+error);
       });
       p.onMessage.addListener(async msg=>{
         if(port!==p)return;
         if(msg?.type==="ready"){
+          if(msg.protocol!==PROTOCOL){
+            protocolError="Protocol mismatch. Update EVA, close Chrome completely and run SETUP_BRIDGE.bat.";
+            lastError=protocolError;
+            finish(protocolError);
+            try{p.disconnect();}catch(_){}
+            return;
+          }
           ready=true;
-          finish("Connected. Waiting for EVA requests.");
+          finish("Connected (v"+VERSION+"). Waiting for EVA requests.");
           return;
         }
-        if(!ready||msg?.type!=="read"||!/^[a-f0-9]{32}$/.test(msg.id||""))return;
+        if(!ready||!/^[a-f0-9]{32}$/.test(msg.id||""))return;
+        if(msg.type==="ping"){
+          p.postMessage({type:"pong",id:msg.id,protocol:PROTOCOL,version:VERSION});
+          return;
+        }
+        if(msg.type!=="read")return;
+        p.postMessage({type:"ack",id:msg.id});
         if(busy){try{p.postMessage({type:"result",id:msg.id,result:{status:"browser_error"}});}catch(_){}return;}
         busy=true;
         try{
@@ -51,7 +68,7 @@ async function connect(){
           try{p.postMessage({type:"result",id:msg.id,result:{status:"browser_error"}});}catch(_){}
         }finally{busy=false;}
       });
-      try{p.postMessage({type:"hello",key:pairingKey});}
+      try{p.postMessage({type:"hello",key:pairingKey,protocol:PROTOCOL,version:VERSION});}
       catch(_){try{p.disconnect();}catch(_){}finish("Native host connection failed.");}
     });
   })();
@@ -67,7 +84,7 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
     return true;
   }
   if(msg?.type==="status"){
-    respond({text:ready?"Connected. Waiting for EVA requests.":lastError?"Disconnected: "+lastError:"Not connected. Click Connect."});
+    respond({text:ready?"Connected (v"+VERSION+"). Waiting for EVA requests.":lastError?"Disconnected: "+lastError:"Not connected. Click Connect."});
   }
 });
 connect().catch(()=>{});
